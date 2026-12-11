@@ -27,7 +27,18 @@ export interface LibraryItem {
    */
   addedAt: string | null
   /** Playlists only. */
-  playlist?: { ownerId: string | null; ownedByMe: boolean; snapshotId: string | null; total: number | null }
+  playlist?: PlaylistMeta
+}
+
+export interface PlaylistMeta {
+  ownerId: string | null
+  ownedByMe: boolean
+  snapshotId: string | null
+  total: number | null
+  // Saved so a deleted playlist can be recreated faithfully. Absent in v1 backups.
+  description?: string | null
+  public?: boolean | null
+  collaborative?: boolean
 }
 
 // Minimal shapes of the API objects; every field is treated as optional.
@@ -50,6 +61,9 @@ interface ApiEpisode extends Named {
 }
 interface ApiPlaylist extends Named {
   owner?: { id?: string; display_name?: string | null }
+  description?: string | null
+  public?: boolean | null
+  collaborative?: boolean
   snapshot_id?: string
   items?: { total?: number }
   tracks?: { total?: number }
@@ -143,6 +157,9 @@ export function toLibraryItem(type: ContentType, entry: unknown, meId: string): 
       ownedByMe: p.owner?.id === meId,
       snapshotId: p.snapshot_id ?? null,
       total: p.items?.total ?? p.tracks?.total ?? null,
+      description: p.description || null,
+      public: typeof p.public === 'boolean' ? p.public : null,
+      collaborative: p.collaborative === true,
     }
   }
   return item
@@ -185,8 +202,11 @@ export function chunk<T>(list: T[], size: number): T[][] {
   return out
 }
 
-/** Batches of at most LIBRARY_BATCH_SIZE, never mixing types, so one bad type can't fail others. */
-export function removalBatches(items: LibraryItem[]): LibraryItem[][] {
+/**
+ * Batches of at most LIBRARY_BATCH_SIZE, never mixing types, so one bad type can't fail
+ * others. Order within a type is preserved.
+ */
+export function libraryBatches(items: LibraryItem[]): LibraryItem[][] {
   return CONTENT_TYPES.flatMap(({ type }) =>
     chunk(
       items.filter((i) => i.type === type),
@@ -195,7 +215,7 @@ export function removalBatches(items: LibraryItem[]): LibraryItem[][] {
   )
 }
 
-export interface RemovalProgress {
+export interface BatchProgress {
   batch: number
   batches: number
   type: ContentType
@@ -203,26 +223,28 @@ export interface RemovalProgress {
   total: number
 }
 
-export interface RemovalResult {
-  removed: string[]
+export interface BatchResult {
+  /** URIs the API accepted. */
+  done: string[]
   failed: { uri: string; error: string }[]
   notAttempted: string[]
   stoppedReason?: string
 }
 
 /**
- * Removes items via DELETE /me/library, one batch at a time. A failing batch is recorded
- * and the rest continue; quota exhaustion, auth failure or abort stop the run and leave
- * the remaining items as not attempted.
+ * Saves (PUT) or removes (DELETE) items via /me/library, one batch at a time. A failing
+ * batch is recorded and the rest continue; quota exhaustion, auth failure or abort stop
+ * the run and leave the remaining items as not attempted. Both methods are idempotent.
  */
-export async function removeFromLibrary(
+export async function modifyLibrary(
   request: Request,
+  method: 'PUT' | 'DELETE',
   items: LibraryItem[],
-  onProgress: (p: RemovalProgress) => void,
+  onProgress: (p: BatchProgress) => void,
   options: Pick<RequestOptions, 'signal' | 'onWait'> = {},
-): Promise<RemovalResult> {
-  const batches = removalBatches(items)
-  const result: RemovalResult = { removed: [], failed: [], notAttempted: [] }
+): Promise<BatchResult> {
+  const batches = libraryBatches(items)
+  const result: BatchResult = { done: [], failed: [], notAttempted: [] }
   let done = 0
   const stopAt = (i: number, reason: string) => {
     result.notAttempted.push(...batches.slice(i).flatMap((b) => b.map((x) => x.uri)))
@@ -240,10 +262,10 @@ export async function removeFromLibrary(
     onProgress({ batch: i + 1, batches: batches.length, type: batch[0].type, done, total: items.length })
     try {
       await request(`/me/library?${new URLSearchParams({ uris: uris.join(',') })}`, {
-        method: 'DELETE',
+        method,
         onWait: options.onWait,
       })
-      result.removed.push(...uris)
+      result.done.push(...uris)
     } catch (e) {
       if (isFatal(e)) {
         stopAt(i, errorMessage(e))
@@ -258,23 +280,28 @@ export async function removeFromLibrary(
   return result
 }
 
-/** Returns the URIs that GET /me/library/contains still reports as saved/followed. */
+/** Returns the URIs that GET /me/library/contains reports as saved/followed. */
 export async function findStillInLibrary(
   request: Request,
   uris: string[],
   options: Pick<RequestOptions, 'signal' | 'onWait'> = {},
+  onProgress?: (done: number, total: number) => void,
 ): Promise<string[]> {
   const still: string[] = []
+  let done = 0
   for (const group of chunk(uris, LIBRARY_BATCH_SIZE)) {
     const flags = await request<boolean[]>(`/me/library/contains?${new URLSearchParams({ uris: group.join(',') })}`, options)
     group.forEach((uri, i) => {
       if (flags?.[i]) still.push(uri)
     })
+    done += group.length
+    onProgress?.(done, uris.length)
   }
   return still
 }
 
-function isFatal(e: unknown): boolean {
+/** Errors after which further requests are pointless: quota, auth, abort. */
+export function isFatal(e: unknown): boolean {
   if (e instanceof DOMException && e.name === 'AbortError') return true
   const name = (e as { name?: string } | null)?.name
   return name === 'QuotaExceededError' || name === 'AuthError'

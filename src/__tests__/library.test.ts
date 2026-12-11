@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { QuotaExceededError, SpotifyApiError, type Request } from '../api'
-import { loadLibrary, readAddedAt, removeFromLibrary, removalBatches, toLibraryItem, type LibraryItem } from '../library'
+import { loadLibrary, readAddedAt, modifyLibrary, libraryBatches, toLibraryItem, type LibraryItem } from '../library'
 
 const item = (type: LibraryItem['type'], n: number): LibraryItem => ({
   uri: `spotify:${type}:${n}`,
@@ -52,6 +52,19 @@ describe('toLibraryItem', () => {
   })
 })
 
+describe('playlist details for restore', () => {
+  it('records description, visibility and collaborative status', () => {
+    const p = toLibraryItem(
+      'playlist',
+      { uri: 'spotify:playlist:1', name: 'p', owner: { id: 'me' }, description: 'Hi &amp; bye', public: false, collaborative: true },
+      'me',
+    )
+    expect(p?.playlist).toMatchObject({ description: 'Hi &amp; bye', public: false, collaborative: true })
+    const bare = toLibraryItem('playlist', { uri: 'spotify:playlist:2', name: 'q', description: '' }, 'me')
+    expect(bare?.playlist).toMatchObject({ description: null, public: null, collaborative: false })
+  })
+})
+
 describe('loadLibrary', () => {
   it('follows next links (incl. the followed-artists cursor shape) and dedupes by URI', async () => {
     const pages: Record<string, unknown> = {
@@ -70,16 +83,16 @@ describe('loadLibrary', () => {
   })
 })
 
-describe('removalBatches', () => {
+describe('libraryBatches', () => {
   it('splits into batches of at most 40 without mixing types', () => {
     const items = [...Array.from({ length: 85 }, (_, i) => item('track', i)), item('album', 1), item('track', 99)]
-    const batches = removalBatches(items)
+    const batches = libraryBatches(items)
     expect(batches.map((b) => b.length)).toEqual([40, 40, 6, 1])
     for (const b of batches) expect(new Set(b.map((i) => i.type)).size).toBe(1)
   })
 })
 
-describe('removeFromLibrary', () => {
+describe('modifyLibrary', () => {
   const urisOf = (url: string) => new URL(url, 'https://x').searchParams.get('uris')!.split(',')
 
   it('records a failing batch and continues with the rest', async () => {
@@ -88,8 +101,8 @@ describe('removeFromLibrary', () => {
       if (urisOf(url).includes('spotify:track:44')) throw new SpotifyApiError(400, 'bad uri')
       return null
     }) as unknown as Request
-    const result = await removeFromLibrary(request, items, () => {})
-    expect(result.removed).toHaveLength(41)
+    const result = await modifyLibrary(request, 'DELETE', items, () => {})
+    expect(result.done).toHaveLength(41)
     expect(result.failed).toHaveLength(5)
     expect(result.failed[0]).toEqual({ uri: 'spotify:track:40', error: 'bad uri' })
     expect(result.notAttempted).toEqual([])
@@ -102,8 +115,8 @@ describe('removeFromLibrary', () => {
       if (++calls === 2) throw new QuotaExceededError(60)
       return null
     }) as Request
-    const result = await removeFromLibrary(request, items, () => {})
-    expect(result.removed).toHaveLength(40)
+    const result = await modifyLibrary(request, 'DELETE', items, () => {})
+    expect(result.done).toHaveLength(40)
     expect(result.notAttempted).toHaveLength(60)
     expect(result.stoppedReason).toMatch(/quota/i)
   })
@@ -115,8 +128,8 @@ describe('removeFromLibrary', () => {
       ac.abort()
       return null
     }) as Request
-    const result = await removeFromLibrary(request, items, () => {}, { signal: ac.signal })
-    expect(result.removed).toHaveLength(40)
+    const result = await modifyLibrary(request, 'DELETE', items, () => {}, { signal: ac.signal })
+    expect(result.done).toHaveLength(40)
     expect(result.notAttempted).toHaveLength(60)
     expect(result.stoppedReason).toBe('Stopped by you.')
   })

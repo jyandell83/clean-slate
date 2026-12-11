@@ -31,6 +31,8 @@ export type WaitReason = 'rate-limit' | 'server-error'
 
 export interface RequestOptions {
   method?: 'GET' | 'PUT' | 'DELETE' | 'POST'
+  /** Sent as JSON. */
+  body?: unknown
   signal?: AbortSignal
   /** Called before the client sleeps and retries. */
   onWait?: (seconds: number, reason: WaitReason) => void
@@ -89,7 +91,9 @@ function isAbort(e: unknown): boolean {
  * - 401: refresh the token once and retry
  * - 429 rate limit: wait Retry-After and retry (bounded)
  * - 429 QUOTA_EXCEEDED: throw QuotaExceededError immediately
- * - 5xx / network errors: exponential backoff (bounded)
+ * - 5xx / network errors: exponential backoff (bounded), but never for POST: the server
+ *   may already have created the playlist / appended the items, so a blind retry could
+ *   duplicate them. Callers of POST must reconcile state themselves.
  * Returns parsed JSON, or null for an empty 2xx body.
  */
 export function createClient(deps: ClientDeps): Request {
@@ -98,7 +102,10 @@ export function createClient(deps: ClientDeps): Request {
 
   return async function request<T>(pathOrUrl: string, options: RequestOptions = {}): Promise<T> {
     const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`
-    const { method = 'GET', signal, onWait } = options
+    const { method = 'GET', body, signal, onWait } = options
+    const retryUnclear = method !== 'POST'
+    const headers: Record<string, string> = {}
+    if (body !== undefined) headers['Content-Type'] = 'application/json'
     let rateRetries = 0
     let serverRetries = 0
     let refreshed = false
@@ -108,10 +115,15 @@ export function createClient(deps: ClientDeps): Request {
       signal?.throwIfAborted()
       let res: Response
       try {
-        res = await deps.fetch(url, { method, headers: { Authorization: `Bearer ${token}` }, signal })
+        res = await deps.fetch(url, {
+          method,
+          headers: { ...headers, Authorization: `Bearer ${token}` },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal,
+        })
       } catch (e) {
         if (isAbort(e) || signal?.aborted) throw e
-        if (serverRetries < maxServer) {
+        if (retryUnclear && serverRetries < maxServer) {
           const wait = 2 ** serverRetries++
           onWait?.(wait, 'server-error')
           await deps.sleep(wait * 1000, signal)
@@ -145,7 +157,7 @@ export function createClient(deps: ClientDeps): Request {
         }
       }
 
-      if (res.status >= 500 && serverRetries < maxServer) {
+      if (res.status >= 500 && retryUnclear && serverRetries < maxServer) {
         const wait = 2 ** serverRetries++
         onWait?.(wait, 'server-error')
         await deps.sleep(wait * 1000, signal)

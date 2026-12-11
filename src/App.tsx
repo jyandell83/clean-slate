@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { QuotaExceededError, formatSeconds, type WaitReason } from './api'
-import { AuthError, handleCallback, hasSession, login, logout } from './auth'
+import { AuthError, handleCallback, hasSession, login, logout, missingScopes } from './auth'
 import { backupFileName, buildBackup, coverageOf, downloadJson, type BackupCoverage, type BackupProgress } from './backup'
 import { CLIENT_ID, REDIRECT_PATH, redirectUri } from './config'
 import {
@@ -8,7 +8,7 @@ import {
   errorMessage,
   findStillInLibrary,
   loadLibrary,
-  removeFromLibrary,
+  modifyLibrary,
   type ContentType,
   type LibraryItem,
   type TypeState,
@@ -17,6 +17,7 @@ import { getMe, request, type Me } from './spotify'
 import { ConfirmView } from './components/ConfirmView'
 import { LibraryView } from './components/LibraryView'
 import { RemovalView, type RemovalState } from './components/RemovalView'
+import { RestoreView } from './components/RestoreView'
 
 const emptyLibrary = (): Record<ContentType, TypeState> =>
   Object.fromEntries(
@@ -28,12 +29,17 @@ let startup: Promise<Me | null> | null = null
 function start(): Promise<Me | null> {
   startup ??= (async () => {
     if (window.location.pathname === REDIRECT_PATH) await handleCallback()
-    return hasSession() ? getMe() : null
+    if (!hasSession()) return null
+    if (missingScopes()) {
+      logout()
+      throw new AuthError('This version of the app needs extra permissions. Please log in again.')
+    }
+    return getMe()
   })()
   return startup
 }
 
-type Screen = 'library' | 'confirm' | 'removing'
+type Screen = 'library' | 'confirm' | 'removing' | 'restore'
 
 export default function App() {
   const [phase, setPhase] = useState<'starting' | 'login' | 'ready'>('starting')
@@ -45,6 +51,7 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>('library')
   const [removal, setRemoval] = useState<RemovalState | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const noticeTimer = useRef<number | undefined>(undefined)
   const removalAbort = useRef<AbortController | null>(null)
 
@@ -114,7 +121,7 @@ export default function App() {
       }
     })()
     return () => ac.abort()
-  }, [me, loadType])
+  }, [me, loadType, reloadKey])
 
   const allLoaded = CONTENT_TYPES.every(({ type }) => library[type].status === 'loaded')
   const allItems = CONTENT_TYPES.flatMap(({ type }) => library[type].items)
@@ -145,8 +152,9 @@ export default function App() {
     setRemoval({ items, phase: 'removing', progress: null })
     setScreen('removing')
 
-    const result = await removeFromLibrary(
+    const result = await modifyLibrary(
       request,
+      'DELETE',
       items,
       (progress) => setRemoval((r) => r && { ...r, progress }),
       { signal: ac.signal, onWait },
@@ -156,13 +164,13 @@ export default function App() {
     let stillPresent: string[] = []
     let verifyError: string | undefined
     try {
-      stillPresent = await findStillInLibrary(request, result.removed, { onWait })
+      stillPresent = await findStillInLibrary(request, result.done, { onWait })
     } catch (e) {
       verifyError = errorMessage(e)
     }
 
     const still = new Set(stillPresent)
-    const gone = new Set(result.removed.filter((u) => !still.has(u)))
+    const gone = new Set(result.done.filter((u) => !still.has(u)))
     setLibrary((prev) => {
       const next = { ...prev }
       for (const { type } of CONTENT_TYPES) {
@@ -205,6 +213,7 @@ export default function App() {
         <h1>Clean Slate</h1>
         <span className="muted">{me?.display_name ?? me?.id}</span>
         <span className="spacer" />
+        {screen === 'library' && <button onClick={() => setScreen('restore')}>Restore from backup…</button>}
         <button onClick={() => signOut()} disabled={screen === 'removing' && removal?.phase !== 'done'}>
           Log out
         </button>
@@ -230,6 +239,15 @@ export default function App() {
           onBackup={runBackup}
           onConfirm={startRemoval}
           onCancel={() => setScreen('library')}
+        />
+      )}
+      {screen === 'restore' && me && (
+        <RestoreView
+          request={request}
+          meId={me.id}
+          onWait={onWait}
+          onRestored={() => setReloadKey((k) => k + 1)}
+          onBack={() => setScreen('library')}
         />
       )}
       {screen === 'removing' && removal && (

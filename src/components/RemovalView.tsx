@@ -1,10 +1,10 @@
-import { labelFor, type LibraryItem, type RemovalProgress, type RemovalResult } from '../library'
+import { labelFor, type LibraryItem, type BatchProgress, type BatchResult } from '../library'
 
 export interface RemovalState {
   items: LibraryItem[]
   phase: 'removing' | 'verifying' | 'done'
-  progress: RemovalProgress | null
-  result?: RemovalResult
+  progress: BatchProgress | null
+  result?: BatchResult
   /** Removed per the API but still reported by /me/library/contains. */
   stillPresent?: string[]
   verifyError?: string
@@ -41,7 +41,7 @@ export function RemovalView({ state, notice, onStop, onRetry, onBack }: Props) {
   }
 
   const still = new Set(state.stillPresent ?? [])
-  const removed = result.removed.filter((u) => !still.has(u))
+  const removed = result.done.filter((u) => !still.has(u))
   const problems = [
     ...result.failed,
     ...[...still].map((uri) => ({ uri, error: 'Still in library after removal.' })),

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Spotify library (songs, albums, followed artists, playlists, shows, episodes), with a mandatory JSON backup first. No backend, router, state library or UI kit. Keep it that way unless asked: the only runtime dependencies are react and react-dom.
+A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Spotify library (songs, albums, followed artists, playlists, shows, episodes), with a mandatory JSON backup first, and restoring from that backup. No backend, router, state library or UI kit. Keep it that way unless asked: the only runtime dependencies are react and react-dom.
 
 ## Commands
 
@@ -15,13 +15,15 @@ A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Sp
 
 ## Architecture
 
-- `src/api.ts`: `createClient(deps)` builds the single `Request` function that every API call goes through. On a 401 it refreshes once. On a 429 it waits `Retry-After` and retries (bounded), but a 429 with `reason: QUOTA_EXCEEDED` throws `QuotaExceededError` and is never retried. 5xx and network errors use exponential backoff. An empty 2xx body returns `null`. Dependencies are injected so tests can pass fakes.
+- `src/api.ts`: `createClient(deps)` builds the single `Request` function that every API call goes through. On a 401 it refreshes once. On a 429 it waits `Retry-After` and retries (bounded), but a 429 with `reason: QUOTA_EXCEEDED` throws `QuotaExceededError` and is never retried. 5xx and network errors use exponential backoff, **except for POST**: a failed POST may still have been applied on the server, so it is never retried automatically. An empty 2xx body returns `null`. Dependencies are injected so tests can pass fakes.
 - `src/spotify.ts`: the app's real client instance, wired to `auth.ts`. Feature modules take `request: Request` as a parameter instead of importing this, which keeps them testable.
 - `src/auth.ts`: PKCE flow. Tokens are in `sessionStorage`. Concurrent refreshes share one promise, and a rotated refresh token is always stored. The OAuth callback is memoised, and `App.tsx`'s `start()` is module-level, because React StrictMode double-runs effects and an authorization code can only be exchanged once.
-- `src/library.ts`: one loader per content type that normalises API entries into `LibraryItem`. `removeFromLibrary` sends `DELETE /me/library` in batches of ≤40 URIs, one type per batch. A failed batch is recorded and the run continues; quota or auth errors stop the run and mark the rest `notAttempted`. The abort signal is checked **only between batches**, never passed to an in-flight DELETE. `findStillInLibrary` checks afterwards with `/me/library/contains`.
+- `src/library.ts`: one loader per content type that normalises API entries into `LibraryItem`. `modifyLibrary(request, 'DELETE' | 'PUT', …)` removes or re-saves items through `/me/library` in batches of ≤40 URIs, one type per batch (`libraryBatches`). A failed batch is recorded and the run continues; quota or auth errors (`isFatal`) stop the run and mark the rest `notAttempted`. The abort signal is checked **only between batches**, never passed to an in-flight request. `findStillInLibrary` checks afterwards with `/me/library/contains`.
 - `src/playlists.ts`: ordered playlist contents for backups.
 - `src/backup.ts`: builds the backup file. `BackupCoverage`/`checkCoverage` decide whether the Remove button is enabled for the current selection.
-- `src/App.tsx`: owns all state, starts removal from the click handler (not from an effect), and updates the library and selection from the result.
+- `src/restore.ts`: `parseBackup` validates the uploaded file (untrusted input), accepts versions 1 and 2, and keeps only well-formed `spotify:<type>:<id>` URIs. `planRestore` splits the selection: owned playlists are recreated, everything else (including other people's playlists) is re-saved with `PUT /me/library`. `restorePlaylist` creates the playlist once (keeping `newPlaylistId` for retries), then reads the new playlist's actual item count and resumes from there before appending in batches of 100. That is how partial failures avoid duplicates.
+- `src/components/ItemBrowser.tsx`: the tabs, filters, selection and table, shared by the library and restore screens.
+- `src/App.tsx`: owns all state, starts removal from the click handler (not from an effect), and updates the library and selection from the result. `RestoreView` keeps its own state and bumps `reloadKey` so the library reloads after a restore.
 
 ## Spotify API constraints (verified Dec 2026; recheck the changelogs before changing endpoints)
 
@@ -29,10 +31,12 @@ A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Sp
 - Playlist contents come from `/playlists/{id}/items`. Entries use `item`, which replaced the deprecated `track`; the code reads both. Playlist totals: `items.total`, falling back to the deprecated `tracks.total`.
 - Listing limits are 50 per page. `/me/following` uses a cursor; the loaders just follow `next`.
 - Personal tier (formerly Development Mode): the app owner needs Premium; owner plus 5 allow-listed users. Spotify rejects `localhost` redirect URIs (`main.tsx` redirects `localhost` to `127.0.0.1`).
-- Scopes are listed in `src/config.ts`. Per the docs, playlist removal needs only `playlist-modify-public`. That hasn't been tested against private playlists.
+- Scopes are listed in `src/config.ts`. Creating private playlists needs `playlist-modify-private`. Tokens record the granted scopes, and `missingScopes()` forces a re-login when `SCOPES` gains a new one.
+- `POST /me/playlists` takes a JSON body `{name, description, public, collaborative}` (collaborative requires `public: false`) and returns the playlist with `id`. `POST /playlists/{id}/items` takes `{uris}` (max 100, track/episode only). Playlist descriptions come back HTML-escaped, so decode them (`decodeEntities`) before sending them back.
 
 ## Invariants to keep
 
 - **Never assume `added_at` exists.** Read it via `readAddedAt()`, which returns `string | null`, for every type. Followed artists and playlists have none. The date filter only appears when some item has a date, and it reports how many undated items it hides.
 - **Playlist backups must allow rebuilding the playlist:** keep every row in API order with an explicit `position`, including duplicates, `null`/unavailable items and local files. Never dedupe or skip. The snapshot id is compared before and after reading; on a mismatch it retries once, then sets `complete: false`.
 - Library loading dedupes by URI, because offset paging can repeat an item. Playlist *contents* must not be deduped.
+- Restore never preselects items already in the library, and warns before recreating an owned playlist that still exists. Re-saved items go oldest first (`restoreOrder`), because Spotify stamps today's date as the date added.

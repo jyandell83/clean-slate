@@ -1,6 +1,6 @@
 # Clean Slate
 
-A small local web app that lists your Spotify saved songs, albums, followed artists, playlists, podcasts and saved episodes. It lets you select items in bulk and remove them, after downloading a JSON backup.
+A small local web app that lists your Spotify saved songs, albums, followed artists, playlists, podcasts and saved episodes. It lets you select items in bulk and remove them, after downloading a JSON backup, and restore from that backup later.
 
 It runs in the browser on your machine. There is no server, and tokens are kept in `sessionStorage` (cleared when you close the tab).
 
@@ -13,6 +13,10 @@ It runs in the browser on your machine. There is no server, and tokens are kept 
 2. `cp .env.example .env.local` and set `VITE_SPOTIFY_CLIENT_ID`.
 3. `npm install && npm run dev`, then open <http://127.0.0.1:5173>.
 
+**`redirect_uri: Not matching configuration`** means the dashboard's redirect URI differs from the one the app sends, which the login screen shows. In your app's dashboard **Settings → Edit**, add it exactly as shown, click **Add**, then **Save**.
+
+When an update needs new permissions, the app sends you back to the login screen. Log in again to approve them.
+
 ## Usage
 
 1. Log in. Every library section loads one after another.
@@ -22,15 +26,26 @@ It runs in the browser on your machine. There is no server, and tokens are kept 
 
 Removing a playlist **you own** deletes it, because unfollowing your own playlist is how Spotify deletes it. Removing someone else's playlist only unfollows it.
 
+## Restoring
+
+Click **Restore from backup…** and choose a backup file. The app checks which items are already in your library and preselects only the missing ones.
+
+- Songs, albums, artists, podcasts and episodes are re-saved, and playlists by others are re-followed.
+- Playlists you owned are recreated with the same name, description and visibility, and their items are added back in the original order, duplicates included.
+- Local files and unavailable rows can't be added through the API, so they're skipped and counted.
+- Re-saved items get today's date as their date added. They're saved oldest first, so their relative order is kept.
+- A recreated playlist is a new playlist: new link, no followers, no custom cover. For a recently deleted playlist, try **Recover playlists** on your spotify.com account page first, which brings back the original.
+- If rebuilding a playlist fails partway, **Retry** continues adding to the same new playlist. It starts from the number of items actually in it, so nothing is duplicated.
+
 ## Backup file
 
-`spotify-library-backup-<timestamp>.json`:
+`spotify-library-backup-<timestamp>.json` (format version 2; version 1 files can still be restored):
 
-- `library.<type>[]`: `uri`, `name`, `subtitle`, `addedAt` (`null` where Spotify gives none). Playlists also have `playlist.ownedByMe`, `snapshotId` and `total`.
+- `library.<type>[]`: `uri`, `name`, `subtitle`, `addedAt` (`null` where Spotify gives none). Playlists also have `playlist.ownedByMe`, `snapshotId`, `total`, `description`, `public` and `collaborative`.
 - `playlists[]`: the full ordered contents of every playlist you own and every playlist selected for removal. Each `entries[]` row has `position`, `uri`, `type`, `name`, `isLocal`, `addedAt` and `addedBy`. Duplicates are kept, and unavailable rows are kept with `uri: null`, so the positions match the original playlist. `complete` is `false` if fewer rows arrived than `expectedTotal`, or if the playlist changed while it was being read.
 - `playlistErrors[]`: playlists whose contents couldn't be read.
 
-To rebuild a playlist, create it with `POST /me/playlists`, then add the entries' URIs in `position` order with `POST /playlists/{id}/items`. Skip `null` URIs and local files, which can't be added through the API. To re-save library items, use `PUT /me/library` (at most 40 URIs per call).
+The **Restore** screen uses this file. It re-saves with `PUT /me/library` (40 URIs per call), and recreates playlists with `POST /me/playlists` plus `POST /playlists/{id}/items` (100 URIs per call, in `position` order).
 
 ## Scripts
 

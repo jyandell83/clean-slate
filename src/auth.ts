@@ -9,6 +9,8 @@ interface Tokens {
   accessToken: string
   refreshToken: string
   expiresAt: number
+  /** Space-separated scopes the user granted. */
+  scope: string
 }
 
 /** The user must log in (again). Carries Spotify's OAuth error code when there is one. */
@@ -39,6 +41,12 @@ export function hasSession(): boolean {
   return loadTokens() !== null
 }
 
+/** True when the session lacks a scope the app now needs (e.g. after SCOPES changed). */
+export function missingScopes(): boolean {
+  const granted = new Set((loadTokens()?.scope ?? '').split(' '))
+  return SCOPES.some((s) => !granted.has(s))
+}
+
 export function logout(): void {
   sessionStorage.removeItem(TOKENS_KEY)
 }
@@ -65,6 +73,7 @@ interface TokenResponse {
   access_token: string
   refresh_token?: string
   expires_in: number
+  scope?: string
 }
 
 async function tokenRequest(params: Record<string, string>): Promise<TokenResponse> {
@@ -89,14 +98,15 @@ async function tokenRequest(params: Record<string, string>): Promise<TokenRespon
   return json as TokenResponse
 }
 
-function toTokens(res: TokenResponse, previousRefresh?: string): Tokens {
-  const refreshToken = res.refresh_token ?? previousRefresh
+function toTokens(res: TokenResponse, previous?: Tokens): Tokens {
+  const refreshToken = res.refresh_token ?? previous?.refreshToken
   if (!refreshToken) throw new AuthError('Spotify did not return a refresh token.')
   return {
     accessToken: res.access_token,
     // Spotify may rotate the refresh token; the old one stops working when it does.
     refreshToken,
     expiresAt: Date.now() + res.expires_in * 1000,
+    scope: res.scope ?? previous?.scope ?? '',
   }
 }
 
@@ -155,7 +165,7 @@ async function doRefresh(): Promise<string> {
     if (e instanceof AuthError) logout()
     throw e
   }
-  const tokens = toTokens(res, current.refreshToken)
+  const tokens = toTokens(res, current)
   saveTokens(tokens)
   return tokens.accessToken
 }

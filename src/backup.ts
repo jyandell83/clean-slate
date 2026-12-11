@@ -4,7 +4,7 @@ import { fetchPlaylistContents, type PlaylistContents } from './playlists'
 
 export interface Backup {
   format: 'clean-slate-backup'
-  version: 1
+  version: 1 | 2
   exportedAt: string
   user: { id: string; displayName: string | null }
   /** Every loaded library item, by type. addedAt is null where Spotify gave none. */
@@ -59,7 +59,7 @@ export async function buildBackup(
   }
   return {
     format: 'clean-slate-backup',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     user: { id: user.id, displayName: user.display_name },
     library: lib,

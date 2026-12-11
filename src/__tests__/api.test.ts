@@ -72,3 +72,27 @@ describe('createClient', () => {
     await expect(request('/me')).rejects.toMatchObject({ status: 403, message: 'Insufficient client scope' })
   })
 })
+
+describe('createClient POST', () => {
+  it('sends a JSON body', async () => {
+    const { request, fetch } = setup([json(201, { id: 'p' })])
+    await request('/me/playlists', { method: 'POST', body: { name: 'x' } })
+    expect(fetch.mock.calls[0][1]).toMatchObject({
+      method: 'POST',
+      body: '{"name":"x"}',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+    })
+  })
+
+  it('does not retry a POST after a 5xx (it may have been applied)', async () => {
+    const { request, fetch } = setup([json(502, {})])
+    await expect(request('/me/playlists', { method: 'POST', body: {} })).rejects.toMatchObject({ status: 502 })
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it('still retries a POST on 429 (not processed)', async () => {
+    const { request, fetch } = setup([json(429, {}, { 'Retry-After': '1' }), json(201, {})])
+    await request('/me/playlists', { method: 'POST', body: {} })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
