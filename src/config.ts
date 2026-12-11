@@ -1,0 +1,28 @@
+export const CLIENT_ID: string = import.meta.env.VITE_SPOTIFY_CLIENT_ID ?? ''
+
+export const REDIRECT_PATH = '/callback'
+
+export function redirectUri(): string {
+  return `${window.location.origin}${REDIRECT_PATH}`
+}
+
+export const API_BASE = 'https://api.spotify.com/v1'
+
+// Read scopes cover every listing; modify scopes are those DELETE /me/library
+// requires per URI type (library-modify: tracks/albums/shows/episodes,
+// follow-modify: artists, playlist-modify-public: playlists).
+export const SCOPES = [
+  'user-library-read',
+  'user-library-modify',
+  'user-follow-read',
+  'user-follow-modify',
+  'playlist-read-private',
+  'playlist-read-collaborative',
+  'playlist-modify-public',
+]
+
+// Hard limit for PUT/DELETE /me/library and GET /me/library/contains.
+export const LIBRARY_BATCH_SIZE = 40
+
+// Max page size for the /me/* listing endpoints.
+export const PAGE_SIZE = 50
