@@ -4,6 +4,14 @@ A small local web app that lists your Spotify saved songs, albums, followed arti
 
 It runs in the browser on your machine. There is no server, and tokens are kept in `sessionStorage` (cleared when you close the tab).
 
+## Before you use this
+
+- **You need Spotify Premium and your own Spotify developer app.** Spotify's Personal tier only lets the app's owner (who must have Premium) and up to 5 people they add under *User Management* log in. There is no shared Client ID; each person creates their own app (see Setup).
+- **This tool deletes things from your library.** Keep the backup file it makes you download. Removing a playlist you own deletes it. It is provided as-is with no warranty (see [LICENSE](LICENSE)).
+- **Spotify's API changes often.** This was last checked against the Spotify Web API in **December 2026**. If something stops working, check Spotify's [Web API changelog](https://developer.spotify.com/documentation/web-api).
+- Requires **Node.js 20.19+ or 22.12+**.
+- Not affiliated with or endorsed by Spotify.
+
 ## Setup
 
 1. Create an app at <https://developer.spotify.com/dashboard>.
@@ -56,3 +64,7 @@ The **Restore** screen uses this file. It re-saves with `PUT /me/library` (40 UR
 | `npm run typecheck` | `tsc -b` |
 | `npm run lint` | oxlint |
 | `npm run build` | Typecheck and production build |
+
+## License
+
+[MIT](LICENSE)
