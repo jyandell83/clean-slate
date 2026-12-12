@@ -15,8 +15,11 @@ export interface FakePlaylist {
 export interface FakeTrack {
   name: string
   artists?: { name: string }[]
-  album?: { name: string }
+  album?: { name: string; album_type?: string; release_date?: string }
   is_playable?: boolean
+  duration_ms?: number
+  explicit?: boolean
+  external_ids?: { isrc?: string }
 }
 
 interface Fault {
@@ -139,6 +142,21 @@ export class FakeSpotify {
     })
   }
 
+  /** Field filters need every word; a plain query tolerates some misses, roughly like Spotify. */
+  private matches(q: string, t: FakeTrack): boolean {
+    const words = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+    const artists = words((t.artists ?? []).map((a) => a.name).join(' '))
+    const isrc = /^isrc:(\S+)$/.exec(q)
+    if (isrc) return t.external_ids?.isrc === isrc[1]
+    const fields = /^track:(.*?)(?: artist:(.*))?$/.exec(q)
+    if (fields) {
+      return words(fields[1]).every((w) => words(t.name).includes(w)) && words(fields[2] ?? '').every((w) => artists.includes(w))
+    }
+    const wanted = words(q)
+    const have = [...words(t.name), ...artists]
+    return wanted.filter((w) => have.includes(w)).length >= wanted.length * 0.4
+  }
+
   protected object(uri: string) {
     const [, type, id] = uri.split(':')
     return { uri, type, id, name: this.names.get(uri) ?? `name of ${id}` }
@@ -174,6 +192,13 @@ export class FakeSpotify {
       if (uris.length > 100) return this.error(400, 'Too many ids')
       if (this.rejectUnknownIds && uris.some((u) => !this.catalog.has(u))) return this.error(400, 'Invalid id')
       return this.json({ tracks: uris.map((uri) => (this.catalog.has(uri) ? { uri, ...this.catalog.get(uri) } : null)) })
+    }
+    if (method === 'GET' && path === '/search') {
+      const q = url.searchParams.get('q') ?? ''
+      const limit = Number(url.searchParams.get('limit') ?? 5)
+      if (!q || q.length > 250 || limit > 10) return this.error(400, 'Invalid search')
+      const items = [...this.catalog].filter(([, t]) => this.matches(q, t)).map(([uri, t]) => ({ uri, ...t }))
+      return this.json({ tracks: { items: items.slice(0, limit), total: items.length } })
     }
     if (path === '/me/library' || path === '/me/library/contains') {
       const uris = (url.searchParams.get('uris') ?? '').split(',')

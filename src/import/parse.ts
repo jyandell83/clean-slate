@@ -1,17 +1,18 @@
 import { isObj, num, str, type Obj } from '../json'
+import type { Wanted } from './match'
 
 // Reading an import file (untrusted input). A bad file throws; a bad row is kept and
 // marked, so the user can see every line of their file accounted for.
 
 export class ImportFormatError extends Error {}
 
-export interface ImportEntry {
+export interface ImportEntry extends Wanted {
   /** 1-based position in the file. */
   row: number
-  /** Spotify track URI, or null when the row has no usable ID. */
+  /** Spotify track URI, or null when the song has to be searched for by title. */
   uri: string | null
-  title: string | null
-  artist: string | null
+  /** The file gave an ID that turned out to be unusable, so the title is used instead. */
+  hadId: boolean
   /** The row as written, for display. */
   given: string
   /** Why the row can't be used; null if it can. */
@@ -36,26 +37,39 @@ export function parseTrackRef(value: string): string | null {
 
 function parseRow(value: unknown, row: number): ImportEntry {
   const obj: Obj = typeof value === 'string' ? { uri: value } : isObj(value) ? value : {}
-  const title = str(obj.title)?.trim() || null
-  const artist = str(obj.artist)?.trim() || null
+  const text = (v: unknown) => str(v)?.trim() || null
+  const title = text(obj.title)
+  const artist = text(obj.artist)
   const refs = [obj.uri, obj.id, obj.url].filter((v) => v !== undefined && v !== null && v !== '')
   const uris = new Set(refs.map((r) => (typeof r === 'string' ? parseTrackRef(r) : null)))
   const [uri = null] = uris
 
   let problem: string | null = null
-  if (refs.length === 0) problem = 'No Spotify track ID.'
+  if (refs.length === 0) problem = 'Needs a title or a Spotify track ID.'
   else if (uris.has(null)) problem = 'Not a valid Spotify track ID, URI or link.'
   else if (uris.size > 1) problem = 'The ID, URI and link in this row point to different tracks.'
 
   const label = [title, artist].filter(Boolean).join(' — ')
   const raw = typeof refs[0] === 'string' ? refs[0] : JSON.stringify(value)
-  return { row, uri: problem ? null : uri, title, artist, given: label || raw.slice(0, 200), problem }
+  return {
+    row,
+    uri: problem ? null : uri,
+    title,
+    artist,
+    album: text(obj.album),
+    year: num(Number(obj.year ?? NaN)),
+    isrc: text(obj.isrc)?.replace(/[\s-]/g, '').toUpperCase() ?? null,
+    hadId: problem !== null && refs.length > 0,
+    given: label || raw.slice(0, 200),
+    // With a title the song can still be searched for, whatever is wrong with its ID.
+    problem: title ? null : problem,
+  }
 }
 
 export function parseImport(text: string): ParsedImport {
   let raw: unknown
   try {
-    raw = JSON.parse(text.replace(/^﻿/, ''))
+    raw = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     throw new ImportFormatError('The file is not valid JSON.')
   }

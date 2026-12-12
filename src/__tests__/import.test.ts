@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import problemsFixture from '../../fixtures/import-problems.json?raw'
+import titlesFixture from '../../fixtures/import-titles.json?raw'
 import validFixture from '../../fixtures/import-valid.json?raw'
 import { AuthError } from '../auth'
 import { agrees, normalize } from '../import/match'
 import { ImportFormatError, parseImport, parseTrackRef } from '../import/parse'
-import { resolveRows, toRows, type ImportRow } from '../import/resolve'
+import { pick, resolveRows, rowStatuses, toRows, type ImportRow, type Resolution } from '../import/resolve'
 import { importToLikedSongs } from '../import/run'
 import { FakeSpotify } from './fakeSpotify'
 
@@ -21,7 +22,7 @@ const stock = (n: number) => {
   for (let i = 1; i <= n; i++) sp.catalog.set(uri(i), { name: `Song ${i}`, artists: [{ name: `Artist ${i}` }], album: { name: 'LP' } })
 }
 const resolve = (text: string, request = sp.client()) => resolveRows(request, toRows(parseImport(text).entries), () => {})
-const statuses = (rows: ImportRow[]) => rows.map((r) => r.status)
+const statuses = ({ rows, saved }: Resolution) => rowStatuses(rows, saved).map((s) => s.status)
 const tracksOf = (rows: ImportRow[]) => rows.flatMap((r) => (r.status === 'ready' ? [r.track!] : []))
 
 describe('parseTrackRef', () => {
@@ -74,10 +75,10 @@ describe('parseImport', () => {
     )
     expect(entries.map((e) => e.row)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(entries.map((e) => e.problem)).toEqual([
-      'No Spotify track ID.',
-      'No Spotify track ID.',
-      'No Spotify track ID.',
-      'No Spotify track ID.',
+      'Needs a title or a Spotify track ID.',
+      'Needs a title or a Spotify track ID.',
+      'Needs a title or a Spotify track ID.',
+      'Needs a title or a Spotify track ID.',
       'Not a valid Spotify track ID, URI or link.',
       'Not a valid Spotify track ID, URI or link.',
       'The ID, URI and link in this row point to different tracks.',
@@ -116,9 +117,9 @@ describe('resolveRows', () => {
   it('sorts the problem fixture into the right outcomes', async () => {
     sp.catalog.set('spotify:track:4cOdK2wGLETKBW3PvgPWqT', { name: 'Never Gonna Give You Up', artists: [{ name: 'Rick Astley' }] })
     sp.catalog.set('spotify:track:5ChkMS8OtdzJeqyybCc9R5', { name: 'Billie Jean', artists: [{ name: 'Michael Jackson' }] })
-    const { rows } = await resolve(problemsFixture)
-    expect(statuses(rows)).toEqual(['ready', 'repeat', 'check', 'missing', 'invalid', 'invalid', 'invalid'])
-    expect(rows[1].note).toBe('Same song as row 1.')
+    const res = await resolve(problemsFixture)
+    expect(statuses(res)).toEqual(['ready', 'repeat', 'check', 'missing', 'invalid', 'invalid', 'missing'])
+    expect(rowStatuses(res.rows, res.saved)[1].note).toBe('Same song as row 1.')
   })
 
   it('isolates unknown IDs even if Spotify rejects the whole batch', async () => {
@@ -135,7 +136,7 @@ describe('resolveRows', () => {
     stock(3)
     sp.save(uri(1))
     sp.catalog.get(uri(2))!.is_playable = false
-    expect(statuses((await resolve(file([id(1), id(2), id(3)]))).rows)).toEqual(['saved', 'check', 'ready'])
+    expect(statuses(await resolve(file([id(1), id(2), id(3)])))).toEqual(['saved', 'check', 'ready'])
   })
 
   it('keeps going after a failed batch, and a second pass looks up only what failed', async () => {
@@ -174,7 +175,114 @@ describe('resolveRows', () => {
     sp.faults.push({ method: 'GET', path: /contains$/, status: 403 })
     const res = await resolve(file([id(1)]))
     expect(res.savedCheckError).toBe('Fault 403')
-    expect(statuses(res.rows)).toEqual(['ready'])
+    expect(statuses(res)).toEqual(['ready'])
+  })
+})
+
+describe('resolving by title', () => {
+  const add = (n: number, name: string, artist: string, over: object = {}) =>
+    sp.catalog.set(uri(n), { name, artists: [{ name: artist }], album: { name: 'LP', album_type: 'album' }, ...over })
+  const searches = () => sp.calls('GET', /^\/search$/)
+
+  it('sorts the titles fixture into confident, ambiguous and unmatched', async () => {
+    add(1, 'Electric Relaxation', 'A Tribe Called Quest')
+    add(2, 'Bohemian Rhapsody - Remastered 2011', 'Queen', { album: { name: 'Greatest Hits' } })
+    add(3, 'Bohemian Rhapsody - Remastered 2011', 'Queen', { album: { name: 'A Night at the Opera (Deluxe)' } })
+    add(4, 'Mr. Brightside', 'The Killers')
+    add(5, "Memory Lane (Sittin' in da Park)", 'Nas')
+    add(6, 'Smells Like Teen Spirit', 'Nirvana')
+    add(7, 'Hotel California - 2013 Remaster', 'Eagles')
+    add(8, 'Hotel California - Live on MTV, 1994', 'Eagles')
+    add(9, 'Blinding Lights', 'The Weeknd')
+    add(10, 'Juicy - 2005 Remaster', 'The Notorious B.I.G.')
+    add(11, 'Billie Jean', 'Michael Jackson')
+    const res = await resolve(titlesFixture)
+    expect(statuses(res)).toEqual([
+      'ready', 'ready', 'ready', 'choose', 'choose', 'ready',
+      'choose', 'ready', 'missing', 'missing', 'repeat', 'invalid',
+    ])
+    const uriOf = (row: number) => res.rows[row - 1].track?.uri
+    expect([uriOf(2), uriOf(3), uriOf(6), uriOf(8)]).toEqual([uri(3), uri(4), uri(8), uri(10)])
+    expect(res.rows[7].note).toMatch(/found by title/)
+    expect(res.rows[8].note).toBe('Only found by other artists.')
+    // Nothing undecided carries a track that could be imported.
+    expect(res.rows.filter((r) => r.status === 'choose' || r.status === 'missing').every((r) => r.track === null)).toBe(true)
+  })
+
+  it('uses one search for a clear match and the same search for repeated rows', async () => {
+    add(1, 'Song', 'Band')
+    await resolve(file([{ title: 'Song', artist: 'Band' }, { title: 'Song', artist: 'band' }]))
+    expect(searches().map((s) => s.query.get('q'))).toEqual(['track:Song artist:Band'])
+  })
+
+  it('lets the user pick a version, updating repeats', async () => {
+    add(1, 'Song - Live', 'Band')
+    const res = await resolve(file([{ title: 'Song', artist: 'Band' }, { title: 'Song (Live)', artist: 'Band' }]))
+    expect(statuses(res)).toEqual(['choose', 'ready'])
+    const picked = [pick(res.rows[0], uri(1)), res.rows[1]]
+    expect(statuses({ rows: picked, saved: new Set() })).toEqual(['ready', 'repeat'])
+    expect(pick(res.rows[0], uri(99))).toBe(res.rows[0])
+  })
+
+  it('keeps the good row when a questionable one leads to the same song', async () => {
+    add(1, 'Song', 'Band')
+    const res = await resolve(file([{ id: id(1), title: 'Wrong' }, { title: 'Song', artist: 'Band' }]))
+    expect(statuses(res)).toEqual(['repeat', 'ready'])
+  })
+
+  it('recognises a song saved from another release instead of adding it twice', async () => {
+    add(1, 'Song', 'Band', { album: { name: 'LP', album_type: 'album' } })
+    add(2, 'Song', 'Band', { album: { name: 'Hits', album_type: 'compilation' } })
+    sp.save(uri(2))
+    const res = await resolve(file([{ title: 'Song', artist: 'Band' }]))
+    expect(statuses(res)).toEqual(['saved'])
+    expect(res.rows[0].track?.uri).toBe(uri(2))
+  })
+
+  it('never swaps a version the user picked, or a different recording, for a saved one', async () => {
+    add(1, 'Song', 'Band', { duration_ms: 200_000 })
+    add(2, 'Song', 'Band', { duration_ms: 201_000, album: { name: 'Hits', album_type: 'compilation' } })
+    const first = await resolve(file([{ title: 'Song', artist: 'Band' }]))
+    sp.save(uri(2))
+    const again = await resolveRows(sp.client(), [pick(first.rows[0], uri(1))], () => {})
+    expect(again.rows[0].track?.uri).toBe(uri(1))
+    add(2, 'Song', 'Band', { duration_ms: 400_000, album: { name: 'Hits', album_type: 'compilation' } })
+    const res = await resolve(file([{ title: 'Song', artist: 'Band', album: 'LP' }]))
+    expect(res.rows[0].track?.uri).toBe(uri(1))
+  })
+
+  it('keeps finished matches when the quota runs out, and resumes from there', async () => {
+    for (let i = 1; i <= 6; i++) add(i, `Tune${i}`, 'Band')
+    const text = file(Array.from({ length: 6 }, (_, i) => ({ title: `Tune${i + 1}`, artist: 'Band' })))
+    sp.faults.push({ method: 'GET', path: /^\/search$/, status: 429, reason: 'QUOTA_EXCEEDED', retryAfter: 60, after: 3 })
+    const first = await resolve(text)
+    expect(first.stoppedReason).toMatch(/quota/i)
+    expect(statuses(first)).toEqual(['ready', 'ready', 'ready', 'error', 'error', 'error'])
+    sp.log = []
+    sp.save(uri(1))
+    const second = await resolveRows(sp.client(), first.rows, () => {})
+    // Row 1 was matched before the stop, and still gets its Liked Songs check.
+    expect(statuses(second)).toEqual(['saved', ...Array(5).fill('ready')])
+    expect(searches()).toHaveLength(3)
+  })
+
+  it('carries on after one failed search but gives up after several in a row', async () => {
+    for (let i = 1; i <= 20; i++) add(i, `Tune${i}`, 'Band')
+    const text = file(Array.from({ length: 20 }, (_, i) => ({ title: `Tune${i + 1}`, artist: 'Band' })))
+    const fault = { method: 'GET', path: /^\/search$/, status: 403 }
+    sp.faults.push({ ...fault })
+    expect((await resolve(text)).rows.filter((r) => r.status === 'ready')).toHaveLength(19)
+    sp.log = []
+    sp.faults.push(...Array.from({ length: 20 }, () => ({ ...fault })))
+    expect((await resolve(text)).stoppedReason).toMatch(/keeps failing/)
+    expect(searches()).toHaveLength(5)
+  })
+
+  it('waits out rate limits while searching', async () => {
+    add(1, 'Song', 'Band')
+    sp.faults.push({ method: 'GET', path: /^\/search$/, status: 429, retryAfter: 2 })
+    expect(statuses(await resolve(file([{ title: 'Song', artist: 'Band' }])))).toEqual(['ready'])
+    expect(sp.waits).toEqual([2000])
   })
 })
 

@@ -1,5 +1,5 @@
 import type { Request, RequestOptions } from '../api'
-import { errorMessage, findStillInLibrary, modifyLibrary, type BatchProgress, type LibraryItem } from '../library'
+import { errorMessage, findStillInLibrary, modifyLibrary, type BatchProgress } from '../library'
 
 /** Both lists are in file order. */
 export interface ImportResult {
@@ -17,14 +17,14 @@ export interface ImportResult {
  */
 export async function importToLikedSongs(
   request: Request,
-  tracks: LibraryItem[],
+  tracks: { uri: string }[],
   onProgress: (p: BatchProgress) => void,
   options: Pick<RequestOptions, 'signal' | 'onWait'> = {},
 ): Promise<ImportResult> {
   const { done, failed, notAttempted, stoppedReason } = await modifyLibrary(
     request,
     'PUT',
-    [...tracks].reverse(),
+    tracks.map(({ uri }) => ({ uri, type: 'track' as const })).reverse(),
     onProgress,
     options,
   )

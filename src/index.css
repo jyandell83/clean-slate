@@ -73,3 +73,7 @@ ul.scroll { max-height: 240px; overflow-y: auto; margin: 4px 0 8px; }
 details { margin: 4px 0; }
 progress { width: 100%; height: 16px; }
 td.given { overflow-wrap: anywhere; }
+table.import tbody tr { cursor: default; }
+table.import td { vertical-align: top; }
+table.import select { max-width: min(420px, 100%); margin: 4px 0; }
+button.link { display: block; border: none; padding: 0; color: var(--muted); text-decoration: underline; background: none; font-size: 12px; }

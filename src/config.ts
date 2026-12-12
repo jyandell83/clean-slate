@@ -32,5 +32,9 @@ export const PLAYLIST_ADD_BATCH_SIZE = 100
 // Max IDs per GET /tracks.
 export const TRACK_LOOKUP_BATCH_SIZE = 100
 
+// GET /search: max results per page and max query length.
+export const SEARCH_LIMIT = 10
+export const SEARCH_MAX_QUERY = 250
+
 // Max page size for the /me/* listing endpoints.
 export const PAGE_SIZE = 50

@@ -1,0 +1,19 @@
+{
+  "format": "clean-slate-import",
+  "version": 1,
+  "name": "Import test: titles and artists",
+  "tracks": [
+    { "title": "Electric Relaxation", "artist": "A Tribe Called Quest" },
+    { "title": "Bohemian Rhapsody", "artist": "Queen", "album": "A Night at the Opera" },
+    { "title": "mr brightside", "artist": "Killers" },
+    { "title": "Memory Lane", "artist": "Nas" },
+    { "title": "Smells Like Ten Spirit", "artist": "Nirvana" },
+    { "title": "Hotel California (Live)", "artist": "Eagles" },
+    { "title": "Blinding Lights" },
+    { "id": "4cOdK2wGLETKBW3PvgPWqa", "title": "Juicy", "artist": "The Notorious B.I.G." },
+    { "title": "Billie Jean", "artist": "Johann Sebastian Bach" },
+    { "title": "Seventeen Umbrellas for a Tuesday Walrus", "artist": "The Nonexistent Quartet" },
+    { "title": "electric relaxation", "artist": "a tribe called quest" },
+    { "artist": "Nas" }
+  ]
+}

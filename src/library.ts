@@ -30,6 +30,9 @@ export interface LibraryItem {
   playlist?: PlaylistMeta
 }
 
+/** All that saving or removing needs to know about an item. */
+export type LibraryRef = Pick<LibraryItem, 'uri' | 'type'>
+
 export interface PlaylistMeta {
   ownerId: string | null
   ownedByMe: boolean
@@ -206,7 +209,7 @@ export function chunk<T>(list: T[], size: number): T[][] {
  * Batches of at most LIBRARY_BATCH_SIZE, never mixing types, so one bad type can't fail
  * others. Order within a type is preserved.
  */
-export function libraryBatches(items: LibraryItem[]): LibraryItem[][] {
+export function libraryBatches(items: LibraryRef[]): LibraryRef[][] {
   return CONTENT_TYPES.flatMap(({ type }) =>
     chunk(
       items.filter((i) => i.type === type),
@@ -239,7 +242,7 @@ export interface BatchResult {
 export async function modifyLibrary(
   request: Request,
   method: 'PUT' | 'DELETE',
-  items: LibraryItem[],
+  items: LibraryRef[],
   onProgress: (p: BatchProgress) => void,
   options: Pick<RequestOptions, 'signal' | 'onWait'> = {},
 ): Promise<BatchResult> {

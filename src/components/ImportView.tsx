@@ -1,10 +1,20 @@
 import { useRef, useState } from 'react'
 import type { Request, RequestOptions } from '../api'
 import { parseImport, type ParsedImport } from '../import/parse'
-import { isSelectable, resolveRows, toRows, type ImportRow, type Resolution, type RowStatus } from '../import/resolve'
+import {
+  STATUS_LABEL,
+  isSelectable,
+  pick,
+  resolveRows,
+  rowStatuses,
+  toRows,
+  type ImportRow,
+  type Resolution,
+  type RowStatus,
+} from '../import/resolve'
 import { importToLikedSongs, type ImportResult } from '../import/run'
 import { errorMessage } from '../library'
-import { Pager } from './Pager'
+import { ImportTable } from './ImportTable'
 import { ProblemList, StepProgress } from './RunStatus'
 
 interface Props {
@@ -22,33 +32,34 @@ type Phase =
   | { kind: 'running'; done: number; total: number }
   | { kind: 'done'; result: ImportResult }
 
-const PAGE = 100
 const fmt = (n: number) => n.toLocaleString()
-
-const STATUS_LABEL: Record<RowStatus, string> = {
-  pending: 'Not checked',
-  ready: 'Ready',
-  check: 'Check this',
-  saved: 'Already saved',
-  repeat: 'Repeat',
-  missing: 'Not found',
-  invalid: 'Invalid',
-  error: "Couldn't check",
-}
 
 export function ImportView({ request, onWait, onImported, onBack }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: 'pick' })
   const [fileError, setFileError] = useState<string | null>(null)
   const [file, setFile] = useState<ParsedImport | null>(null)
-  const [resolution, setResolution] = useState<Resolution>({ rows: [] })
-  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [{ rows, saved, stoppedReason, savedCheckError }, setResolution] = useState<Resolution>({
+    rows: [],
+    saved: new Set(),
+  })
+  /** Row numbers, not URIs: a row's track changes when another version is picked. */
+  const [selected, setSelected] = useState<Set<number>>(() => new Set())
   /** Across retries, so the summary covers the whole import. */
   const [imported, setImported] = useState<Set<string>>(() => new Set())
-  const [page, setPage] = useState(0)
   const abort = useRef<AbortController | null>(null)
 
-  const { rows } = resolution
-  const count = (status: RowStatus) => rows.filter((r) => r.status === status).length
+  const statuses = rowStatuses(rows, saved)
+  const count = (status: RowStatus) => statuses.filter((s) => s.status === status).length
+  // What would actually be imported: a ticked row can turn into a repeat or a saved song.
+  const chosen = rows.filter((r, i) => isSelectable(statuses[i].status) && selected.has(r.entry.row))
+
+  const select = (row: number, on: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(row)
+      else next.delete(row)
+      return next
+    })
 
   const check = async (toCheck: ImportRow[]) => {
     const ac = new AbortController()
@@ -60,9 +71,8 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
     })
     // Preselect rows that just became ready; questionable ones need a deliberate tick.
     const fresh = res.rows.filter((r, i) => r.status === 'ready' && toCheck[i].status !== 'ready')
-    const selectable = new Set(res.rows.filter(isSelectable).map((r) => r.entry.uri!))
-    setSelected((prev) => new Set([...[...prev].filter((u) => selectable.has(u)), ...fresh.map((r) => r.entry.uri!)]))
-    setResolution(res)
+    setSelected((prev) => new Set([...prev, ...fresh.map((r) => r.entry.row)]))
+    setResolution((prev) => ({ ...res, saved: new Set([...prev.saved, ...res.saved]) }))
     setPhase({ kind: 'review' })
   }
 
@@ -77,8 +87,34 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
     }
   }
 
+  const replaceRow = (row: ImportRow, alsoSaved: Iterable<string> = [], checkError?: string) =>
+    setResolution((prev) => ({
+      ...prev,
+      savedCheckError: checkError ?? prev.savedCheckError,
+      rows: prev.rows.map((r) => (r.entry.row === row.entry.row ? row : r)),
+      saved: new Set([...prev.saved, ...alsoSaved]),
+    }))
+
+  const pickVersion = (n: number, uri: string) => {
+    const row = rows.find((r) => r.entry.row === n)
+    if (!row) return
+    replaceRow(pick(row, uri))
+    select(n, true)
+  }
+
+  const searchAgain = async (n: number, title: string, artist: string) => {
+    const row = rows.find((r) => r.entry.row === n)
+    if (!row) return
+    const entry = { ...row.entry, uri: null, hadId: false, isrc: null, title, artist: artist || null, problem: null }
+    const res = await resolveRows(request, toRows([entry]), () => {}, { onWait })
+    replaceRow(res.rows[0], res.saved, res.savedCheckError)
+    select(n, res.rows[0].status === 'ready')
+  }
+
   const run = async (uris: Set<string>) => {
-    const tracks = rows.flatMap((r) => (r.track && isSelectable(r) && uris.has(r.track.uri) ? [r.track] : []))
+    const tracks = rows.flatMap((r, i) =>
+      r.track && isSelectable(statuses[i].status) && uris.has(r.track.uri) ? [r.track] : [],
+    )
     const ac = new AbortController()
     abort.current = ac
     setPhase({ kind: 'running', done: 0, total: tracks.length })
@@ -93,19 +129,11 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
     onImported()
   }
 
-  const toggle = (uri: string) =>
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(uri)) next.delete(uri)
-      else next.add(uri)
-      return next
-    })
-
   if (phase.kind === 'pick' || !file) {
     return (
       <section>
         <h2>Import songs</h2>
-        <p>Choose a JSON file with a list of Spotify track IDs, URIs or links.</p>
+        <p>Choose a JSON file with a list of songs: titles and artists, or Spotify track IDs, URIs or links.</p>
         <input
           type="file"
           aria-label="Import file"
@@ -154,15 +182,16 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
 
   if (phase.kind === 'done') {
     const { result } = phase
-    const names = new Map(rows.flatMap((r) => (r.track ? [[r.track.uri, r.track.name] as const] : [])))
+    const names = new Map(rows.flatMap((r) => (r.track ? [[r.track.uri, r.track.title] as const] : [])))
     // Every row that was never part of the import, so the whole file is accounted for.
     const skipped = [
       { label: 'already in Liked Songs', n: count('saved') },
       { label: 'repeated in the file', n: count('repeat') },
-      { label: 'invalid', n: count('invalid') },
+      { label: 'with no version picked', n: count('choose') },
       { label: 'not found on Spotify', n: count('missing') },
+      { label: 'invalid', n: count('invalid') },
       { label: "couldn't be checked", n: count('error') },
-      { label: 'not selected', n: rows.filter((r) => isSelectable(r) && !selected.has(r.entry.uri!)).length },
+      { label: 'not selected', n: count('ready') + count('check') - chosen.length },
     ].filter((s) => s.n > 0)
     return (
       <section>
@@ -189,8 +218,7 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
   }
 
   // phase.kind === 'review'
-  const ready = rows.filter((r) => r.status === 'ready')
-  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE))
+  const undecided = count('choose') + count('check')
   return (
     <section>
       <h2>{file.name ? `Import “${file.name}”` : 'Import songs'}</h2>
@@ -200,78 +228,42 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
           .map((s) => `${STATUS_LABEL[s]}: ${fmt(count(s))}`)
           .join(' · ')}
       </p>
-      {resolution.stoppedReason && <p className="warning">Stopped early: {resolution.stoppedReason}</p>}
-      {resolution.savedCheckError && (
+      {stoppedReason && <p className="warning">Stopped early: {stoppedReason} Songs you already have aren't marked yet.</p>}
+      {savedCheckError && (
         <p className="warning">
-          Couldn't check which songs you already have ({resolution.savedCheckError}). Some may already be saved.
+          Couldn't check which songs you already have ({savedCheckError}). Some may already be saved.
         </p>
       )}
-      {count('check') > 0 && (
+      {undecided > 0 && (
         <p className="warning">
-          {fmt(count('check'))} song(s) need a look before importing. They're only imported if you tick them.
+          {fmt(undecided)} song(s) need a decision. They're only imported if you pick a version or tick them.
         </p>
       )}
       <div className="controls">
-        <button onClick={() => setSelected(new Set(ready.map((r) => r.entry.uri!)))} disabled={ready.length === 0}>
+        <button
+          onClick={() => setSelected(new Set(rows.flatMap((r, i) => (statuses[i].status === 'ready' ? [r.entry.row] : []))))}
+          disabled={count('ready') === 0}
+        >
           Select all ready
         </button>
-        <button onClick={() => setSelected(new Set())} disabled={selected.size === 0}>
+        <button onClick={() => setSelected(new Set())} disabled={chosen.length === 0}>
           Clear selection
         </button>
         {count('error') > 0 && <button onClick={() => void check(rows)}>Check {fmt(count('error'))} again</button>}
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th className="check" />
-            <th>#</th>
-            <th>In your file</th>
-            <th>On Spotify</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.slice(page * PAGE, (page + 1) * PAGE).map((r) => {
-            const uri = isSelectable(r) ? r.entry.uri : null
-            const on = uri !== null && selected.has(uri)
-            return (
-              <tr key={r.entry.row} className={on ? 'selected' : ''} onClick={() => uri && toggle(uri)}>
-                <td className="check">
-                  <input
-                    type="checkbox"
-                    aria-label={`Import row ${r.entry.row}`}
-                    checked={on}
-                    disabled={!uri}
-                    onChange={() => uri && toggle(uri)}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                </td>
-                <td className="muted">{r.entry.row}</td>
-                <td className="given">{r.entry.given}</td>
-                <td>
-                  {r.track ? (
-                    <>
-                      {r.track.name} <span className="muted">{r.track.subtitle}</span>
-                    </>
-                  ) : (
-                    '—'
-                  )}
-                </td>
-                <td>
-                  {STATUS_LABEL[r.status]}
-                  {r.note && <div className="muted">{r.note}</div>}
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-      <Pager page={page} pageCount={pageCount} onPage={setPage} />
+      <ImportTable
+        rows={rows}
+        statuses={statuses}
+        selected={selected}
+        onToggle={(n) => select(n, !selected.has(n))}
+        onPick={pickVersion}
+        onSearch={searchAgain}
+      />
       <p className="muted">The first song in your file should end up at the top of Liked Songs.</p>
       <div className="controls">
         <button onClick={onBack}>Cancel</button>
-        <button onClick={() => void run(selected)} disabled={selected.size === 0}>
-          Add {fmt(selected.size)} song(s) to Liked Songs
+        <button onClick={() => void run(new Set(chosen.map((r) => r.track!.uri)))} disabled={chosen.length === 0}>
+          Add {fmt(chosen.length)} song(s) to Liked Songs
         </button>
       </div>
     </section>
