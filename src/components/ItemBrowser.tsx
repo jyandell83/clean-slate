@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { EMPTY_FILTER, applyFilter, hasDates, type Filter } from '../filters'
 import { CONTENT_TYPES, type ContentType, type LibraryItem, type TypeState } from '../library'
+import { Pager } from './Pager'
 
 const PAGE = 100
 const fmt = (n: number) => n.toLocaleString()
@@ -172,19 +173,7 @@ export function ItemBrowser({ sections, selected, setSelected, onReload, tag }: 
           )}
         </tbody>
       </table>
-      {pageCount > 1 && (
-        <div className="controls">
-          <button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
-            ‹ Prev
-          </button>
-          <span>
-            Page {currentPage + 1} of {pageCount}
-          </span>
-          <button disabled={currentPage >= pageCount - 1} onClick={() => setPage(currentPage + 1)}>
-            Next ›
-          </button>
-        </div>
-      )}
+      <Pager page={currentPage} pageCount={pageCount} onPage={setPage} />
     </>
   )
 }

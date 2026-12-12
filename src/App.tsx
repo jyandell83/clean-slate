@@ -15,6 +15,7 @@ import {
 } from './library'
 import { getMe, request, type Me } from './spotify'
 import { ConfirmView } from './components/ConfirmView'
+import { ImportView } from './components/ImportView'
 import { LibraryView } from './components/LibraryView'
 import { RemovalView, type RemovalState } from './components/RemovalView'
 import { RestoreView } from './components/RestoreView'
@@ -39,7 +40,7 @@ function start(): Promise<Me | null> {
   return startup
 }
 
-type Screen = 'library' | 'confirm' | 'removing' | 'restore'
+type Screen = 'library' | 'confirm' | 'removing' | 'restore' | 'import'
 
 export default function App() {
   const [phase, setPhase] = useState<'starting' | 'login' | 'ready'>('starting')
@@ -213,6 +214,7 @@ export default function App() {
         <h1>Clean Slate</h1>
         <span className="muted">{me?.display_name ?? me?.id}</span>
         <span className="spacer" />
+        {screen === 'library' && <button onClick={() => setScreen('import')}>Import songs…</button>}
         {screen === 'library' && <button onClick={() => setScreen('restore')}>Restore from backup…</button>}
         <button onClick={() => signOut()} disabled={screen === 'removing' && removal?.phase !== 'done'}>
           Log out
@@ -239,6 +241,14 @@ export default function App() {
           onBackup={runBackup}
           onConfirm={startRemoval}
           onCancel={() => setScreen('library')}
+        />
+      )}
+      {screen === 'import' && me && (
+        <ImportView
+          request={request}
+          onWait={onWait}
+          onImported={() => void loadType('track', me.id)}
+          onBack={() => setScreen('library')}
         />
       )}
       {screen === 'restore' && me && (

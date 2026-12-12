@@ -29,5 +29,8 @@ export const LIBRARY_BATCH_SIZE = 40
 // Max URIs per POST /playlists/{id}/items.
 export const PLAYLIST_ADD_BATCH_SIZE = 100
 
+// Max IDs per GET /tracks.
+export const TRACK_LOOKUP_BATCH_SIZE = 100
+
 // Max page size for the /me/* listing endpoints.
 export const PAGE_SIZE = 50

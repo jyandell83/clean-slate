@@ -12,6 +12,13 @@ export interface FakePlaylist {
   snapshot: number
 }
 
+export interface FakeTrack {
+  name: string
+  artists?: { name: string }[]
+  album?: { name: string }
+  is_playable?: boolean
+}
+
 interface Fault {
   method: string
   path: RegExp
@@ -36,6 +43,10 @@ export class FakeSpotify {
   saved: { uri: string; addedAt: string }[] = []
   playlists = new Map<string, FakePlaylist>()
   names = new Map<string, string>()
+  /** Tracks GET /tracks knows about, by URI. */
+  catalog = new Map<string, FakeTrack>()
+  /** Reject a whole GET /tracks batch over one unknown ID, instead of returning null for it. */
+  rejectUnknownIds = false
   log: { method: string; path: string; query: URLSearchParams; body: unknown }[] = []
   faults: Fault[] = []
   token = 'token-1'
@@ -157,6 +168,12 @@ export class FakeSpotify {
           items: { total: p.items.length },
         })),
       )
+    }
+    if (method === 'GET' && path === '/tracks') {
+      const uris = (url.searchParams.get('ids') ?? '').split(',').map((id) => `spotify:track:${id}`)
+      if (uris.length > 100) return this.error(400, 'Too many ids')
+      if (this.rejectUnknownIds && uris.some((u) => !this.catalog.has(u))) return this.error(400, 'Invalid id')
+      return this.json({ tracks: uris.map((uri) => (this.catalog.has(uri) ? { uri, ...this.catalog.get(uri) } : null)) })
     }
     if (path === '/me/library' || path === '/me/library/contains') {
       const uris = (url.searchParams.get('uris') ?? '').split(',')

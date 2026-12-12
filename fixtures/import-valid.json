@@ -1,0 +1,14 @@
+{
+  "format": "clean-slate-import",
+  "version": 1,
+  "name": "Import test: known-good tracks",
+  "tracks": [
+    { "uri": "spotify:track:4cOdK2wGLETKBW3PvgPWqT", "title": "Never Gonna Give You Up", "artist": "Rick Astley" },
+    { "uri": "spotify:track:003vvx7Niy0yvhvHt4a68B", "title": "Mr. Brightside", "artist": "The Killers" },
+    { "id": "4u7EnebtmKWzUH433cf5Qv", "title": "Bohemian Rhapsody", "artist": "Queen" },
+    { "id": "11dFghVXANMlKmJXsNCbNl" },
+    { "url": "https://open.spotify.com/track/0VjIjW4GlUZAMYd2vXMi3b" },
+    "spotify:track:5ChkMS8OtdzJeqyybCc9R5",
+    "40riOy7x9W7GXjyGp4pjAv"
+  ]
+}

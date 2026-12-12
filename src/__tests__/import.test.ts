@@ -1,0 +1,246 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import problemsFixture from '../../fixtures/import-problems.json?raw'
+import validFixture from '../../fixtures/import-valid.json?raw'
+import { AuthError } from '../auth'
+import { agrees, normalize } from '../import/match'
+import { ImportFormatError, parseImport, parseTrackRef } from '../import/parse'
+import { resolveRows, toRows, type ImportRow } from '../import/resolve'
+import { importToLikedSongs } from '../import/run'
+import { FakeSpotify } from './fakeSpotify'
+
+const id = (n: number) => String(n).padStart(22, '0')
+const uri = (n: number) => `spotify:track:${id(n)}`
+const file = (tracks: unknown) => JSON.stringify({ tracks })
+
+let sp: FakeSpotify
+beforeEach(() => {
+  sp = new FakeSpotify()
+})
+
+const stock = (n: number) => {
+  for (let i = 1; i <= n; i++) sp.catalog.set(uri(i), { name: `Song ${i}`, artists: [{ name: `Artist ${i}` }], album: { name: 'LP' } })
+}
+const resolve = (text: string, request = sp.client()) => resolveRows(request, toRows(parseImport(text).entries), () => {})
+const statuses = (rows: ImportRow[]) => rows.map((r) => r.status)
+const tracksOf = (rows: ImportRow[]) => rows.flatMap((r) => (r.status === 'ready' ? [r.track!] : []))
+
+describe('parseTrackRef', () => {
+  it('accepts IDs, URIs and links', () => {
+    for (const ref of [
+      id(1),
+      uri(1),
+      ` ${uri(1)} `,
+      `https://open.spotify.com/track/${id(1)}`,
+      `https://open.spotify.com/track/${id(1)}?si=abc`,
+      `https://open.spotify.com/intl-de/track/${id(1)}`,
+    ]) {
+      expect(parseTrackRef(ref)).toBe(uri(1))
+    }
+  })
+
+  it('rejects everything else', () => {
+    for (const ref of [
+      '',
+      'abc',
+      `${id(1)}0`,
+      `spotify:album:${id(1)}`,
+      `https://open.spotify.com/album/${id(1)}`,
+      `https://evil.example/track/${id(1)}`,
+      `${id(1)},${id(2)}`,
+    ]) {
+      expect(parseTrackRef(ref)).toBeNull()
+    }
+  })
+})
+
+describe('parseImport', () => {
+  it('rejects unusable files with a specific message', () => {
+    expect(() => parseImport('{"tracks": [')).toThrow(ImportFormatError)
+    expect(() => parseImport('{"format":"clean-slate-backup","version":2}')).toThrow(/Restore from backup/)
+    expect(() => parseImport('{"format":"other","tracks":["x"]}')).toThrow(/Unknown format/)
+    expect(() => parseImport('{"version":2,"tracks":["x"]}')).toThrow(/Unsupported import version/)
+    expect(() => parseImport('{"songs":[]}')).toThrow(/"tracks" list/)
+    expect(() => parseImport('null')).toThrow(/"tracks" list/)
+    expect(() => parseImport(file([]))).toThrow(/empty/)
+  })
+
+  it('accepts a bare list and a byte-order mark', () => {
+    expect(parseImport(`﻿["${id(1)}"]`)).toMatchObject({ name: null, entries: [{ row: 1, uri: uri(1), problem: null }] })
+  })
+
+  it('keeps every bad row, with a reason', () => {
+    const { entries } = parseImport(
+      file([null, 5, [], {}, { id: 12 }, { id: 'nope' }, { id: id(1), uri: uri(2) }, { id: id(1), uri: uri(1) }]),
+    )
+    expect(entries.map((e) => e.row)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(entries.map((e) => e.problem)).toEqual([
+      'No Spotify track ID.',
+      'No Spotify track ID.',
+      'No Spotify track ID.',
+      'No Spotify track ID.',
+      'Not a valid Spotify track ID, URI or link.',
+      'Not a valid Spotify track ID, URI or link.',
+      'The ID, URI and link in this row point to different tracks.',
+      null,
+    ])
+  })
+
+  it('reads every row of the known-valid fixture', () => {
+    const { name, entries } = parseImport(validFixture)
+    expect(name).toBe('Import test: known-good tracks')
+    expect(entries).toHaveLength(7)
+    expect(entries.every((e) => e.uri && !e.problem)).toBe(true)
+  })
+})
+
+describe('agrees', () => {
+  it('ignores case, accents, punctuation and version suffixes', () => {
+    expect(normalize('Beyoncé & JAY-Z')).toBe('beyonce and jay z')
+    expect(agrees({ title: 'mr brightside', artist: 'Killers' }, { title: 'Mr. Brightside', artists: ['The Killers'] })).toBe(true)
+    expect(agrees({ title: 'Billie Jean', artist: null }, { title: 'Billie Jean - Remastered', artists: ['X'] })).toBe(true)
+  })
+
+  it('catches a wrong title or artist, matching whole words only', () => {
+    const track = { title: 'Billie Jean', artists: ['Michael Jackson'] }
+    expect(agrees({ title: 'Purple Rain', artist: 'Michael Jackson' }, track)).toBe(false)
+    expect(agrees({ title: 'Billie Jean', artist: 'Prince' }, track)).toBe(false)
+    expect(agrees({ title: 'Jea', artist: null }, track)).toBe(false)
+  })
+
+  it('makes no claim about text it cannot compare', () => {
+    expect(agrees({ title: '???', artist: null }, { title: 'Song', artists: [] })).toBe(true)
+  })
+})
+
+describe('resolveRows', () => {
+  it('sorts the problem fixture into the right outcomes', async () => {
+    sp.catalog.set('spotify:track:4cOdK2wGLETKBW3PvgPWqT', { name: 'Never Gonna Give You Up', artists: [{ name: 'Rick Astley' }] })
+    sp.catalog.set('spotify:track:5ChkMS8OtdzJeqyybCc9R5', { name: 'Billie Jean', artists: [{ name: 'Michael Jackson' }] })
+    const { rows } = await resolve(problemsFixture)
+    expect(statuses(rows)).toEqual(['ready', 'repeat', 'check', 'missing', 'invalid', 'invalid', 'invalid'])
+    expect(rows[1].note).toBe('Same song as row 1.')
+  })
+
+  it('isolates unknown IDs even if Spotify rejects the whole batch', async () => {
+    stock(120)
+    sp.catalog.delete(uri(7))
+    sp.catalog.delete(uri(110))
+    sp.rejectUnknownIds = true
+    const { rows } = await resolve(file(Array.from({ length: 120 }, (_, i) => id(i + 1))))
+    expect(rows.filter((r) => r.status === 'missing').map((r) => r.entry.row)).toEqual([7, 110])
+    expect(rows.filter((r) => r.status === 'ready')).toHaveLength(118)
+  })
+
+  it('marks songs already saved and songs that cannot be played', async () => {
+    stock(3)
+    sp.save(uri(1))
+    sp.catalog.get(uri(2))!.is_playable = false
+    expect(statuses((await resolve(file([id(1), id(2), id(3)]))).rows)).toEqual(['saved', 'check', 'ready'])
+  })
+
+  it('keeps going after a failed batch, and a second pass looks up only what failed', async () => {
+    stock(150)
+    sp.faults.push({ method: 'GET', path: /^\/tracks$/, status: 403 })
+    const first = await resolve(file(Array.from({ length: 150 }, (_, i) => id(i + 1))))
+    expect(first.stoppedReason).toBeUndefined()
+    expect(first.rows.filter((r) => r.status === 'error')).toHaveLength(100)
+    sp.log = []
+    const second = await resolveRows(sp.client(), first.rows, () => {})
+    expect(second.rows.every((r) => r.status === 'ready')).toBe(true)
+    expect(sp.calls('GET', /^\/tracks$/)).toHaveLength(1)
+  })
+
+  it('stops on an exhausted quota without further lookups', async () => {
+    stock(250)
+    sp.faults.push({ method: 'GET', path: /^\/tracks$/, status: 429, reason: 'QUOTA_EXCEEDED', retryAfter: 60, after: 1 })
+    const res = await resolve(file(Array.from({ length: 250 }, (_, i) => id(i + 1))))
+    expect(res.stoppedReason).toMatch(/quota/i)
+    expect(res.rows.filter((r) => r.status === 'ready')).toHaveLength(100)
+    expect(res.rows.filter((r) => r.status === 'error')).toHaveLength(150)
+    expect(sp.log).toHaveLength(2)
+  })
+
+  it('stops when asked to', async () => {
+    stock(1)
+    const ac = new AbortController()
+    ac.abort()
+    const res = await resolveRows(sp.client(), toRows(parseImport(file([id(1)])).entries), () => {}, { signal: ac.signal })
+    expect(res).toMatchObject({ stoppedReason: 'Stopped by you.', rows: [{ status: 'error' }] })
+    expect(sp.log).toEqual([])
+  })
+
+  it('still offers the songs when the already-saved check fails', async () => {
+    stock(1)
+    sp.faults.push({ method: 'GET', path: /contains$/, status: 403 })
+    const res = await resolve(file([id(1)]))
+    expect(res.savedCheckError).toBe('Fault 403')
+    expect(statuses(res.rows)).toEqual(['ready'])
+  })
+})
+
+describe('importToLikedSongs', () => {
+  it("puts the file's songs on top, in file order", async () => {
+    stock(90)
+    sp.save('spotify:track:older')
+    const { rows } = await resolve(file(Array.from({ length: 90 }, (_, i) => id(i + 1))))
+    const res = await importToLikedSongs(sp.client(), tracksOf(rows), () => {})
+    expect(res.failed).toEqual([])
+    expect(res.imported).toHaveLength(90)
+    expect(sp.urisOf('track')).toEqual([...Array.from({ length: 90 }, (_, i) => uri(i + 1)), 'spotify:track:older'])
+  })
+
+  it('reports a failed batch, and retrying it finishes the import', async () => {
+    stock(90)
+    const { rows } = await resolve(file(Array.from({ length: 90 }, (_, i) => id(i + 1))))
+    const tracks = tracksOf(rows)
+    sp.faults.push({ method: 'PUT', path: /library$/, status: 403 })
+    const first = await importToLikedSongs(sp.client(), tracks, () => {})
+    expect([first.imported.length, first.failed.length]).toEqual([50, 40])
+    // Saved last-to-first, reported in file order.
+    expect(first.failed[0]).toEqual({ uri: uri(51), error: 'Fault 403' })
+
+    const again = new Set(first.failed.map((f) => f.uri))
+    const second = await importToLikedSongs(sp.client(), tracks.filter((t) => again.has(t.uri)), () => {})
+    expect(second.failed).toEqual([])
+    expect(sp.urisOf('track')).toHaveLength(90)
+  })
+
+  it('waits out rate limits and refreshes an expired token', async () => {
+    stock(2)
+    const { rows } = await resolve(file([id(1), id(2)]))
+    sp.faults.push({ method: 'PUT', path: /library$/, status: 429, retryAfter: 4 })
+    let token = 'expired'
+    const request = sp.client({ getAccessToken: async () => token, refreshAccessToken: async () => (token = sp.token) })
+    const res = await importToLikedSongs(request, tracksOf(rows), () => {})
+    expect(res).toMatchObject({ failed: [], imported: [uri(1), uri(2)] })
+    expect(sp.waits).toEqual([4000])
+  })
+
+  it('reports everything as not imported when the session has ended', async () => {
+    stock(2)
+    const { rows } = await resolve(file([id(1), id(2)]))
+    const request = sp.client({
+      getAccessToken: async () => {
+        throw new AuthError('Session expired')
+      },
+    })
+    const res = await importToLikedSongs(request, tracksOf(rows), () => {})
+    expect(res.stoppedReason).toBe('Session expired')
+    expect(res.failed).toHaveLength(2)
+    expect(sp.urisOf('track')).toEqual([])
+  })
+
+  it('does not claim success for a song that never shows up', async () => {
+    stock(2)
+    const { rows } = await resolve(file([id(1), id(2)]))
+    const client = sp.client()
+    const request: typeof client = async (path, options) => {
+      const res = await client(path, options)
+      if (options?.method === 'PUT') sp.saved = sp.saved.filter((s) => s.uri !== uri(2))
+      return res as never
+    }
+    const res = await importToLikedSongs(request, tracksOf(rows), () => {})
+    expect(res.imported).toEqual([uri(1)])
+    expect(res.failed.map((f) => f.uri)).toEqual([uri(2)])
+  })
+})

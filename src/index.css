@@ -72,3 +72,4 @@ td.date, th.date { width: 90px; white-space: nowrap; }
 ul.scroll { max-height: 240px; overflow-y: auto; margin: 4px 0 8px; }
 details { margin: 4px 0; }
 progress { width: 100%; height: 16px; }
+td.given { overflow-wrap: anywhere; }

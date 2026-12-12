@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Spotify library (songs, albums, followed artists, playlists, shows, episodes), with a mandatory JSON backup first, and restoring from that backup. No backend, router, state library or UI kit. Keep it that way unless asked: the only runtime dependencies are react and react-dom.
+A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Spotify library (songs, albums, followed artists, playlists, shows, episodes), with a mandatory JSON backup first, restoring from that backup, and importing song lists from JSON. No backend, router, state library or UI kit. Keep it that way unless asked: the only runtime dependencies are react and react-dom.
 
 ## Commands
 
@@ -21,9 +21,17 @@ A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Sp
 - `src/library.ts`: one loader per content type that normalises API entries into `LibraryItem`. `modifyLibrary(request, 'DELETE' | 'PUT', …)` removes or re-saves items through `/me/library` in batches of ≤40 URIs, one type per batch (`libraryBatches`). A failed batch is recorded and the run continues; quota or auth errors (`isFatal`) stop the run and mark the rest `notAttempted`. The abort signal is checked **only between batches**, never passed to an in-flight request. `findStillInLibrary` checks afterwards with `/me/library/contains`.
 - `src/playlists.ts`: ordered playlist contents for backups.
 - `src/backup.ts`: builds the backup file. `BackupCoverage`/`checkCoverage` decide whether the Remove button is enabled for the current selection.
-- `src/restore.ts`: `parseBackup` validates the uploaded file (untrusted input), accepts versions 1 and 2, and keeps only well-formed `spotify:<type>:<id>` URIs. `planRestore` splits the selection: owned playlists are recreated, everything else (including other people's playlists) is re-saved with `PUT /me/library`. `restorePlaylist` creates the playlist once (keeping `newPlaylistId` for retries), then reads the new playlist's actual item count and resumes from there before appending in batches of 100. That is how partial failures avoid duplicates.
+- `src/restore.ts`: `parseBackup` validates the uploaded file (untrusted input), accepts versions 1 and 2, and keeps only well-formed `spotify:<type>:<id>` URIs. `planRestore` splits the selection: owned playlists are recreated, everything else (including other people's playlists) is re-saved with `PUT /me/library`. `restorePlaylist` creates the playlist once (keeping `newPlaylistId` for retries) and fills it through `playlistWriter.ts`.
+- `src/playlistWriter.ts`: `createPlaylist`, and `fillPlaylist`, which reads the playlist's actual item count and resumes from there before appending in batches of 100. That is how partial failures avoid duplicates. It assumes the playlist holds nothing but a prefix of the given URIs, so it must not be used on a playlist that already had other contents.
+- `src/json.ts`, `src/uri.ts`: readers for untrusted JSON and URI checks, shared by restore and import.
+- `src/import/`: one pipeline, **parse → resolve → review → write → report**. `parse.ts` throws on a bad file but keeps and marks bad rows. `resolve.ts` looks up IDs with `GET /tracks?ids=` (max 100), splits a rejected batch until the bad ID is isolated, and gives every row a `RowStatus`. `match.ts` flags IDs whose song doesn't match the file's title/artist, because AI tools invent IDs. `run.ts` writes and verifies. `ImportView.tsx` is the screen.
+- `src/components/RunStatus.tsx`, `Pager.tsx`: progress, problem list and paging shared between screens.
 - `src/components/ItemBrowser.tsx`: the tabs, filters, selection and table, shared by the library and restore screens.
 - `src/App.tsx`: owns all state, starts removal from the click handler (not from an effect), and updates the library and selection from the result. `RestoreView` keeps its own state and bumps `reloadKey` so the library reloads after a restore.
+
+## Tests
+
+`src/__tests__/fakeSpotify.ts` is a stateful in-memory Spotify at the HTTP level. Prefer it over ad-hoc mocks: it runs the real client and enforces the documented limits, and `faults` injects failures, including writes that are applied but reported as failed. `roundtrip.test.ts` is the regression baseline for backup, removal and restore. `fixtures/` holds import files for manual testing (the IDs in `import-valid.json` are real).
 
 ## Spotify API constraints (verified Dec 2026; recheck the changelogs before changing endpoints)
 
@@ -39,4 +47,5 @@ A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Sp
 - **Never assume `added_at` exists.** Read it via `readAddedAt()`, which returns `string | null`, for every type. Followed artists and playlists have none. The date filter only appears when some item has a date, and it reports how many undated items it hides.
 - **Playlist backups must allow rebuilding the playlist:** keep every row in API order with an explicit `position`, including duplicates, `null`/unavailable items and local files. Never dedupe or skip. The snapshot id is compared before and after reading; on a mismatch it retries once, then sets `complete: false`.
 - Library loading dedupes by URI, because offset paging can repeat an item. Playlist *contents* must not be deduped.
+- Import never preselects a questionable match (`check`), and every row of the file ends up with a visible outcome. Liked Songs lists newest first, so imports are saved last-to-first to put the file's first song on top.
 - Restore never preselects items already in the library, and warns before recreating an owned playlist that still exists. Re-saved items go oldest first (`restoreOrder`), because Spotify stamps today's date as the date added.

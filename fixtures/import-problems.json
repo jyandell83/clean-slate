@@ -1,0 +1,12 @@
+{
+  "name": "Import test: problem rows",
+  "tracks": [
+    { "uri": "spotify:track:4cOdK2wGLETKBW3PvgPWqT", "title": "Never Gonna Give You Up", "artist": "Rick Astley" },
+    { "id": "4cOdK2wGLETKBW3PvgPWqT" },
+    { "id": "5ChkMS8OtdzJeqyybCc9R5", "title": "Purple Rain", "artist": "Prince" },
+    { "id": "4cOdK2wGLETKBW3PvgPWqa", "title": "Well-formed ID that doesn't exist" },
+    { "id": "not-a-real-id" },
+    { "uri": "spotify:album:4cOdK2wGLETKBW3PvgPWqT" },
+    { "title": "Electric Relaxation", "artist": "A Tribe Called Quest" }
+  ]
+}
