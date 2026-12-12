@@ -72,7 +72,20 @@ td.date, th.date { width: 90px; white-space: nowrap; }
 ul.scroll { max-height: 240px; overflow-y: auto; margin: 4px 0 8px; }
 details { margin: 4px 0; }
 progress { width: 100%; height: 16px; }
-td.given { overflow-wrap: anywhere; }
+/* Fixed: long Spotify names must not squeeze the other columns. */
+table.import { table-layout: fixed; }
+table.import th { box-sizing: border-box; }
+table.import th:nth-child(1) { width: 36px; }
+table.import th:nth-child(2) { width: 44px; }
+table.import th:nth-child(3) { width: 30%; }
+table.import th:nth-child(5) { width: 20%; }
+@media (max-width: 600px) {
+  table.import th, table.import td { padding: 6px 4px; }
+  table.import th:nth-child(1), table.import th:nth-child(2) { width: 26px; }
+  table.import th:nth-child(5) { width: 22%; }
+}
+table.import td { overflow-wrap: anywhere; }
+table.import input:not([type='checkbox']) { box-sizing: border-box; max-width: 100%; }
 table.import tbody tr { cursor: default; }
 table.import td { vertical-align: top; }
 table.import select { max-width: min(420px, 100%); margin: 4px 0; }

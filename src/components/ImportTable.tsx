@@ -50,7 +50,7 @@ export function ImportTable({ rows, statuses, selected, onToggle, onPick, onSear
                   />
                 </td>
                 <td className="muted">{n}</td>
-                <td className="given">{r.entry.given}</td>
+                <td>{r.entry.given}</td>
                 <td>
                   <Match row={r} onPick={(uri) => onPick(n, uri)} />
                   {editing === n ? (
