@@ -1,8 +1,7 @@
 import type { Request, RequestOptions } from './api'
-import { PLAYLIST_ADD_BATCH_SIZE } from './config'
+import { bool, isObj, num, str } from './json'
 import {
   CONTENT_TYPES,
-  chunk,
   errorMessage,
   isFatal,
   modifyLibrary,
@@ -14,6 +13,8 @@ import {
   type PlaylistMeta,
 } from './library'
 import type { PlaylistContents, PlaylistEntry } from './playlists'
+import { createPlaylist, fillPlaylist } from './playlistWriter'
+import { isSpotifyUri } from './uri'
 
 // ---------------------------------------------------------------------------
 // Parsing an uploaded backup file (untrusted input: validate everything)
@@ -30,20 +31,6 @@ export interface ParsedBackup {
   /** Rows dropped because their URI wasn't a valid Spotify URI of the expected type. */
   invalidRows: number
 }
-
-const ID = /^[A-Za-z0-9]+$/
-
-export function isSpotifyUri(value: unknown, type: string): value is string {
-  if (typeof value !== 'string') return false
-  const parts = value.split(':')
-  return parts.length === 3 && parts[0] === 'spotify' && parts[1] === type && ID.test(parts[2])
-}
-
-type Obj = Record<string, unknown>
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
-const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
-const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-const bool = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null)
 
 function parsePlaylistMeta(v: unknown): PlaylistMeta {
   const m = isObj(v) ? v : {}
@@ -239,10 +226,8 @@ export interface PlaylistRestoreOutcome {
 }
 
 /**
- * Recreates one playlist (or resumes a partially recreated one). Items are appended in
- * batches of 100 in backup order. Before appending, the new playlist's actual item count
- * is read and used as the resume point: a POST that failed with a server error may still
- * have been applied, and blindly re-sending it would duplicate items.
+ * Recreates one playlist from its backup, or resumes a partially recreated one: once
+ * newPlaylistId is set, a retry fills that playlist instead of creating another.
  */
 export async function restorePlaylist(
   request: Request,
@@ -251,7 +236,10 @@ export async function restorePlaylist(
   options: Pick<RequestOptions, 'signal' | 'onWait'> = {},
 ): Promise<PlaylistRestoreOutcome> {
   let s: PlaylistRestore = { ...initial, error: null }
-  const opts = { onWait: options.onWait }
+  const update = (patch: Partial<PlaylistRestore>) => {
+    s = { ...s, ...patch }
+    onProgress(s)
+  }
   if (!s.contents) {
     return { state: { ...s, error: 'The backup has no contents for this playlist.' }, fatal: false }
   }
@@ -259,34 +247,20 @@ export async function restorePlaylist(
   try {
     if (!s.newPlaylistId) {
       const meta = s.source.playlist
-      const collaborative = meta?.collaborative === true
-      const created = await request<{ id?: string } | null>('/me/playlists', {
-        ...opts,
-        method: 'POST',
-        body: {
+      const newPlaylistId = await createPlaylist(
+        request,
+        {
           name: s.source.name,
           description: meta?.description ? decodeEntities(meta.description) : undefined,
-          // Collaborative playlists must be private. Unknown visibility (v1 backups) → private.
-          public: collaborative ? false : (meta?.public ?? false),
-          collaborative,
+          public: meta?.public ?? false, // unknown in v1 backups → private
+          collaborative: meta?.collaborative,
         },
-      })
-      if (!created?.id) throw new Error('Spotify did not return the new playlist id.')
-      s = { ...s, newPlaylistId: created.id }
-      onProgress(s)
+        options,
+      )
+      update({ newPlaylistId })
     }
-    const id = s.newPlaylistId!
-    const current = await request<{ total?: number } | null>(`/playlists/${id}/items?limit=1`, opts)
-    let added = Math.min(current?.total ?? s.added, uris.length)
-    s = { ...s, added }
-    onProgress(s)
-    for (const group of chunk(uris.slice(added), PLAYLIST_ADD_BATCH_SIZE)) {
-      if (options.signal?.aborted) return { state: { ...s, error: 'Stopped by you.' }, fatal: true }
-      await request(`/playlists/${id}/items`, { ...opts, method: 'POST', body: { uris: group } })
-      added += group.length
-      s = { ...s, added }
-      onProgress(s)
-    }
+    const finished = await fillPlaylist(request, s.newPlaylistId!, uris, s.added, (added) => update({ added }), options)
+    if (!finished) return { state: { ...s, error: 'Stopped by you.' }, fatal: true }
     return { state: { ...s, done: true }, fatal: false }
   } catch (e) {
     return { state: { ...s, error: errorMessage(e) }, fatal: isFatal(e) }

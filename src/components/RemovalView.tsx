@@ -1,4 +1,5 @@
 import { labelFor, type LibraryItem, type BatchProgress, type BatchResult } from '../library'
+import { ProblemList, StepProgress } from './RunStatus'
 
 export interface RemovalState {
   items: LibraryItem[]
@@ -27,7 +28,7 @@ export function RemovalView({ state, notice, onStop, onRetry, onBack }: Props) {
     return (
       <section>
         <h2>{phase === 'verifying' ? 'Verifying…' : 'Removing…'}</h2>
-        <progress max={items.length} value={progress?.done ?? 0} />
+        <StepProgress done={progress?.done ?? 0} total={items.length} />
         {progress && phase === 'removing' && (
           <p>
             Batch {progress.batch} of {progress.batches} ({labelFor(progress.type)}): {progress.done.toLocaleString()}{' '}
@@ -58,18 +59,7 @@ export function RemovalView({ state, notice, onStop, onRetry, onBack }: Props) {
           Stopped early: {result.stoppedReason} {result.notAttempted.length.toLocaleString()} item(s) were not attempted.
         </p>
       )}
-      {problems.length > 0 && (
-        <details open>
-          <summary className="error">{problems.length.toLocaleString()} item(s) failed</summary>
-          <ul className="scroll">
-            {problems.map((p) => (
-              <li key={p.uri}>
-                {nameOf(p.uri)}: <span className="muted">{p.error}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <ProblemList problems={problems} nameOf={nameOf} label="failed" />
       <div className="controls">
         <button onClick={onBack}>Back to library</button>
         {remaining > 0 && (

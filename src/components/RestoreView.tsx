@@ -13,6 +13,7 @@ import {
   type RestoreResult,
 } from '../restore'
 import { ItemBrowser } from './ItemBrowser'
+import { ProblemList, StepProgress } from './RunStatus'
 
 interface Props {
   request: Request
@@ -123,10 +124,11 @@ export function RestoreView({ request, meId, onWait, onRestored, onBack }: Props
     return (
       <section>
         <h2>Checking your current library…</h2>
-        <progress max={phase.total} value={phase.done} />
-        <p className="muted">
-          {fmt(phase.done)} of {fmt(phase.total)} items checked
-        </p>
+        <StepProgress done={phase.done} total={phase.total}>
+          <p className="muted">
+            {fmt(phase.done)} of {fmt(phase.total)} items checked
+          </p>
+        </StepProgress>
       </section>
     )
   }
@@ -137,20 +139,18 @@ export function RestoreView({ request, meId, onWait, onRestored, onBack }: Props
       <section>
         <h2>Restoring…</h2>
         {p?.stage === 'saving' && p.save && (
-          <>
-            <progress max={p.save.total} value={p.save.done} />
+          <StepProgress done={p.save.done} total={p.save.total}>
             <p>
               Saving {labelFor(p.save.type).toLowerCase()}: {fmt(p.save.done)} of {fmt(p.save.total)}
             </p>
-          </>
+          </StepProgress>
         )}
         {p?.stage === 'playlists' && p.playlist && (
-          <>
-            <progress max={Math.max(1, p.playlist.total)} value={p.playlist.added} />
+          <StepProgress done={p.playlist.added} total={p.playlist.total}>
             <p>
               Rebuilding “{p.playlist.source.name}”: {fmt(p.playlist.added)} of {fmt(p.playlist.total)} items
             </p>
-          </>
+          </StepProgress>
         )}
         <button onClick={() => abort.current?.abort()}>Stop after current step</button>
       </section>
@@ -166,18 +166,7 @@ export function RestoreView({ request, meId, onWait, onRestored, onBack }: Props
         <h2>Restore finished</h2>
         <p className="ok">Re-saved {fmt(saved)} item(s).</p>
         {result.stoppedReason && <p className="warning">Stopped early: {result.stoppedReason}</p>}
-        {failedSaves.length > 0 && (
-          <details open>
-            <summary className="error">{fmt(failedSaves.length)} item(s) not restored</summary>
-            <ul className="scroll">
-              {failedSaves.map((f) => (
-                <li key={f.uri}>
-                  {byUri.get(f.uri)?.name ?? f.uri}: <span className="muted">{f.error}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        <ProblemList problems={failedSaves} nameOf={(uri) => byUri.get(uri)?.name ?? uri} label="not restored" />
         {result.playlists.length > 0 && (
           <>
             <h3>Playlists</h3>
