@@ -231,6 +231,7 @@ export class FakeSpotify {
       )
     }
     if (playlist && method === 'POST') {
+      if (playlist.ownerId !== this.meId && !playlist.collaborative) return this.error(403, 'You cannot add to this playlist')
       const { uris } = body as { uris: string[] }
       if (uris.length > 100) return this.error(400, 'Too many items')
       playlist.items.push(...uris)

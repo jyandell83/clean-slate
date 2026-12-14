@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { STATUS_LABEL, isSelectable, type ImportRow, type RowStatus } from '../import/resolve'
+import { isSelectable, type ImportRow, type RowStatus } from '../import/resolve'
 import { describeTrack } from '../import/track'
 import { Pager } from './Pager'
 
@@ -8,6 +8,7 @@ const PAGE = 100
 interface Props {
   rows: ImportRow[]
   statuses: { status: RowStatus; note: string | null }[]
+  labels: Record<RowStatus, string>
   /** Selected row numbers. */
   selected: Set<number>
   onToggle: (row: number) => void
@@ -16,7 +17,7 @@ interface Props {
   onSearch: (row: number, title: string, artist: string) => Promise<void>
 }
 
-export function ImportTable({ rows, statuses, selected, onToggle, onPick, onSearch }: Props) {
+export function ImportTable({ rows, statuses, labels, selected, onToggle, onPick, onSearch }: Props) {
   const [page, setPage] = useState(0)
   const [editing, setEditing] = useState<number | null>(null)
   const start = page * PAGE
@@ -69,7 +70,7 @@ export function ImportTable({ rows, statuses, selected, onToggle, onPick, onSear
                   )}
                 </td>
                 <td>
-                  {STATUS_LABEL[status]}
+                  {labels[status]}
                   {note && <div className="muted">{note}</div>}
                 </td>
               </tr>

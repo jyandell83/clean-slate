@@ -1,6 +1,7 @@
-import type { Request, RequestOptions } from './api'
-import { PLAYLIST_ADD_BATCH_SIZE } from './config'
-import { chunk } from './library'
+import { SpotifyApiError, type Request, type RequestOptions } from './api'
+import { PAGE_SIZE, PLAYLIST_ADD_BATCH_SIZE } from './config'
+import { chunk, errorMessage, isFatal } from './library'
+import { toEntry } from './playlists'
 
 type Options = Pick<RequestOptions, 'signal' | 'onWait'>
 
@@ -57,4 +58,91 @@ export async function fillPlaylist(
     onAdded(added)
   }
   return true
+}
+
+/** Where an append to a playlist, which may already have other contents, has got to. */
+export interface PlaylistCursor {
+  id: string
+  /** Items the playlist held after the last write known to have worked. */
+  length: number
+  /** A batch that was sent but got no clear answer: it may or may not have been added. */
+  unclear: string[]
+}
+
+/** Whether a failed write may have been applied anyway (server or network error). */
+export function isUnclear(e: unknown): boolean {
+  return e instanceof SpotifyApiError ? e.status === 0 || e.status >= 500 : !isFatal(e)
+}
+
+export async function playlistLength(request: Request, id: string, options: Options = {}): Promise<number> {
+  const res = await request<{ total?: number } | null>(`/playlists/${id}/items?limit=1`, options)
+  if (typeof res?.total !== 'number') throw new Error('Spotify did not return the length of the playlist.')
+  return res.total
+}
+
+/**
+ * Finds out whether an unclear batch was added after all. Throws if the playlist has
+ * changed in some other way: guessing could add songs twice or leave some out.
+ */
+async function settle(request: Request, cursor: PlaylistCursor, options: Options): Promise<PlaylistCursor> {
+  const { id, length, unclear } = cursor
+  const now = await playlistLength(request, id, options)
+  if (unclear.length === 0) return { id, length: now, unclear }
+  if (now === length) return cursor
+  if (now === length + unclear.length) {
+    const limit = Math.min(unclear.length, PAGE_SIZE)
+    const page = await request<{ items?: object[] } | null>(`/playlists/${id}/items?limit=${limit}&offset=${length}`, options)
+    const same = (page?.items ?? []).filter((row, i) => toEntry(row, i).uri === unclear[i]).length
+    // Not all: Spotify may list a track under the URI of a regional equivalent.
+    if (same >= limit / 2) return { id, length: now, unclear: [] }
+  }
+  throw new Error('The playlist was changed during the import. Check it in Spotify before adding the rest.')
+}
+
+/**
+ * Appends `uris` in order to any playlist, 100 at a time, stopping at the first failure so
+ * the order holds. To retry, pass the returned cursor and the URIs that weren't added: a
+ * batch with an unclear outcome is looked up in the playlist first, never blindly re-sent.
+ */
+export async function appendToPlaylist(
+  request: Request,
+  start: PlaylistCursor,
+  uris: string[],
+  onAdded: (added: number) => void,
+  options: Options = {},
+): Promise<{ added: number; cursor: PlaylistCursor; error?: string }> {
+  const opts = { onWait: options.onWait }
+  let cursor = start
+  let added = 0
+  const advance = (count: number) => {
+    added += count
+    onAdded(added)
+  }
+  try {
+    const sent = cursor.unclear.length
+    cursor = await settle(request, cursor, opts)
+    if (sent > 0 && cursor.unclear.length === 0) advance(sent)
+  } catch (e) {
+    return { added, cursor, error: errorMessage(e) }
+  }
+
+  for (const group of chunk(uris.slice(added), PLAYLIST_ADD_BATCH_SIZE)) {
+    if (options.signal?.aborted) return { added, cursor, error: 'Stopped by you.' }
+    try {
+      await request(`/playlists/${cursor.id}/items`, { ...opts, method: 'POST', body: { uris: group } })
+      cursor = { ...cursor, length: cursor.length + group.length, unclear: [] }
+    } catch (e) {
+      if (!isUnclear(e)) return { added, cursor: { ...cursor, unclear: [] }, error: errorMessage(e) }
+      cursor = { ...cursor, unclear: group }
+      try {
+        cursor = await settle(request, cursor, opts)
+      } catch {
+        // Still unclear; a retry will look again.
+      }
+      // Even if it isn't there now it may still arrive, so leave the decision to a retry.
+      if (cursor.unclear.length > 0) return { added, cursor, error: errorMessage(e) }
+    }
+    advance(group.length)
+  }
+  return { added, cursor }
 }

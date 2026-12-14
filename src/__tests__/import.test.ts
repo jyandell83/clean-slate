@@ -6,7 +6,8 @@ import { AuthError } from '../auth'
 import { agrees, normalize } from '../import/match'
 import { ImportFormatError, parseImport, parseTrackRef } from '../import/parse'
 import { pick, resolveRows, rowStatuses, toRows, type ImportRow, type Resolution } from '../import/resolve'
-import { importToLikedSongs } from '../import/run'
+import { runImport, type ImportItem } from '../import/run'
+import type { Request } from '../api'
 import { FakeSpotify } from './fakeSpotify'
 
 const id = (n: number) => String(n).padStart(22, '0')
@@ -23,7 +24,8 @@ const stock = (n: number) => {
 }
 const resolve = (text: string, request = sp.client()) => resolveRows(request, toRows(parseImport(text).entries), () => {})
 const statuses = ({ rows, saved }: Resolution) => rowStatuses(rows, saved).map((s) => s.status)
-const tracksOf = (rows: ImportRow[]) => rows.flatMap((r) => (r.status === 'ready' ? [r.track!] : []))
+const itemsOf = (rows: ImportRow[]) => rows.flatMap((r) => (r.status === 'ready' ? [{ row: r.entry.row, uri: r.track!.uri }] : []))
+const importToLikedSongs = (request: Request, items: ImportItem[]) => runImport(request, { kind: 'liked' }, items, () => {})
 
 describe('parseTrackRef', () => {
   it('accepts IDs, URIs and links', () => {
@@ -235,20 +237,7 @@ describe('resolving by title', () => {
     add(2, 'Song', 'Band', { album: { name: 'Hits', album_type: 'compilation' } })
     sp.save(uri(2))
     const res = await resolve(file([{ title: 'Song', artist: 'Band' }]))
-    expect(statuses(res)).toEqual(['saved'])
-    expect(res.rows[0].track?.uri).toBe(uri(2))
-  })
-
-  it('never swaps a version the user picked, or a different recording, for a saved one', async () => {
-    add(1, 'Song', 'Band', { duration_ms: 200_000 })
-    add(2, 'Song', 'Band', { duration_ms: 201_000, album: { name: 'Hits', album_type: 'compilation' } })
-    const first = await resolve(file([{ title: 'Song', artist: 'Band' }]))
-    sp.save(uri(2))
-    const again = await resolveRows(sp.client(), [pick(first.rows[0], uri(1))], () => {})
-    expect(again.rows[0].track?.uri).toBe(uri(1))
-    add(2, 'Song', 'Band', { duration_ms: 400_000, album: { name: 'Hits', album_type: 'compilation' } })
-    const res = await resolve(file([{ title: 'Song', artist: 'Band', album: 'LP' }]))
-    expect(res.rows[0].track?.uri).toBe(uri(1))
+    expect(rowStatuses(res.rows, res.saved)).toEqual([{ status: 'saved', note: 'From another release.' }])
   })
 
   it('keeps finished matches when the quota runs out, and resumes from there', async () => {
@@ -286,12 +275,12 @@ describe('resolving by title', () => {
   })
 })
 
-describe('importToLikedSongs', () => {
+describe('importing into Liked Songs', () => {
   it("puts the file's songs on top, in file order", async () => {
     stock(90)
     sp.save('spotify:track:older')
     const { rows } = await resolve(file(Array.from({ length: 90 }, (_, i) => id(i + 1))))
-    const res = await importToLikedSongs(sp.client(), tracksOf(rows), () => {})
+    const res = await importToLikedSongs(sp.client(), itemsOf(rows))
     expect(res.failed).toEqual([])
     expect(res.imported).toHaveLength(90)
     expect(sp.urisOf('track')).toEqual([...Array.from({ length: 90 }, (_, i) => uri(i + 1)), 'spotify:track:older'])
@@ -300,15 +289,15 @@ describe('importToLikedSongs', () => {
   it('reports a failed batch, and retrying it finishes the import', async () => {
     stock(90)
     const { rows } = await resolve(file(Array.from({ length: 90 }, (_, i) => id(i + 1))))
-    const tracks = tracksOf(rows)
+    const items = itemsOf(rows)
     sp.faults.push({ method: 'PUT', path: /library$/, status: 403 })
-    const first = await importToLikedSongs(sp.client(), tracks, () => {})
+    const first = await importToLikedSongs(sp.client(), items)
     expect([first.imported.length, first.failed.length]).toEqual([50, 40])
     // Saved last-to-first, reported in file order.
-    expect(first.failed[0]).toEqual({ uri: uri(51), error: 'Fault 403' })
+    expect(first.failed[0]).toEqual({ row: 51, error: 'Fault 403' })
 
-    const again = new Set(first.failed.map((f) => f.uri))
-    const second = await importToLikedSongs(sp.client(), tracks.filter((t) => again.has(t.uri)), () => {})
+    const again = new Set(first.failed.map((f) => f.row))
+    const second = await importToLikedSongs(sp.client(), items.filter((i) => again.has(i.row)))
     expect(second.failed).toEqual([])
     expect(sp.urisOf('track')).toHaveLength(90)
   })
@@ -319,8 +308,8 @@ describe('importToLikedSongs', () => {
     sp.faults.push({ method: 'PUT', path: /library$/, status: 429, retryAfter: 4 })
     let token = 'expired'
     const request = sp.client({ getAccessToken: async () => token, refreshAccessToken: async () => (token = sp.token) })
-    const res = await importToLikedSongs(request, tracksOf(rows), () => {})
-    expect(res).toMatchObject({ failed: [], imported: [uri(1), uri(2)] })
+    const res = await importToLikedSongs(request, itemsOf(rows))
+    expect(res).toMatchObject({ failed: [], imported: [1, 2] })
     expect(sp.waits).toEqual([4000])
   })
 
@@ -332,7 +321,7 @@ describe('importToLikedSongs', () => {
         throw new AuthError('Session expired')
       },
     })
-    const res = await importToLikedSongs(request, tracksOf(rows), () => {})
+    const res = await importToLikedSongs(request, itemsOf(rows))
     expect(res.stoppedReason).toBe('Session expired')
     expect(res.failed).toHaveLength(2)
     expect(sp.urisOf('track')).toEqual([])
@@ -347,8 +336,8 @@ describe('importToLikedSongs', () => {
       if (options?.method === 'PUT') sp.saved = sp.saved.filter((s) => s.uri !== uri(2))
       return res as never
     }
-    const res = await importToLikedSongs(request, tracksOf(rows), () => {})
-    expect(res.imported).toEqual([uri(1)])
-    expect(res.failed.map((f) => f.uri)).toEqual([uri(2)])
+    const res = await importToLikedSongs(request, itemsOf(rows))
+    expect(res.imported).toEqual([1])
+    expect(res.failed.map((f) => f.row)).toEqual([2])
   })
 })

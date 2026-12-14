@@ -77,11 +77,26 @@ export function pick(row: ImportRow, uri: string): ImportRow {
   return chosen ? { ...row, status: 'ready', track: chosen.track, picked: true, note: null } : row
 }
 
+/** Whether the row's song is in `present`, counting other equally good releases of it unless the user picked this one. */
+function isPresent(row: ImportRow, present: Set<string>): 'same' | 'release' | false {
+  const { track } = row
+  if (!track) return false
+  if (present.has(track.uri)) return 'same'
+  if (row.status !== 'ready' || row.picked) return false
+  return row.candidates.some((c) => c.confident && present.has(c.track.uri) && sameRecording(c.track, track)) && 'release'
+}
+
 /**
- * Status to show per row: marks songs already in Liked Songs, and rows that lead to the
- * same track as another row. Derived, because picking a version can change both.
+ * Status to show per row: marks songs the destination already has (`present`), and rows
+ * that lead to the same track as another row, unless duplicates are wanted. Derived,
+ * because picking a version or another destination can change both.
  */
-export function rowStatuses(rows: ImportRow[], saved: Set<string>): { status: RowStatus; note: string | null }[] {
+export function rowStatuses(
+  rows: ImportRow[],
+  present: Set<string>,
+  allowDuplicates = false,
+): { status: RowStatus; note: string | null }[] {
+  if (allowDuplicates) return rows.map(({ status, note }) => ({ status, note }))
   // The row that represents each track: the first good match, else the first of any kind.
   const keeper = new Map<string, ImportRow>()
   for (const row of rows) {
@@ -92,7 +107,8 @@ export function rowStatuses(rows: ImportRow[], saved: Set<string>): { status: Ro
     if (!row.track) return { status: row.status, note: row.note }
     const kept = keeper.get(row.track.uri)!
     if (kept !== row) return { status: 'repeat', note: `Same song as row ${kept.entry.row}.` }
-    if (saved.has(row.track.uri)) return { status: 'saved', note: null }
+    const there = isPresent(row, present)
+    if (there) return { status: 'saved', note: there === 'release' ? 'From another release.' : null }
     return { status: row.status, note: row.note }
   })
 }
@@ -211,17 +227,9 @@ export async function resolveRows(
     // All rows, not just this run's: an earlier run may have stopped before this check.
     const uris = new Set(out.flatMap((r) => [...(r.track ? [r.track] : []), ...r.candidates.map((c) => c.track)].map((t) => t.uri)))
     const saved = new Set(await findStillInLibrary(request, [...uris], options))
-    return { rows: out.map((row) => preferSaved(row, saved)), saved }
+    return { rows: out, saved }
   } catch (e) {
     const savedCheckError = options.signal?.aborted ? 'Stopped by you.' : errorMessage(e)
     return { rows: out, saved: new Set(), savedCheckError }
   }
-}
-
-/** If an equally good release of the same recording is already saved, use that instead of adding a second copy. */
-function preferSaved(row: ImportRow, saved: Set<string>): ImportRow {
-  const { track } = row
-  if (row.status !== 'ready' || row.picked || !track || saved.has(track.uri)) return row
-  const owned = row.candidates.find((c) => c.confident && saved.has(c.track.uri) && sameRecording(c.track, track))
-  return owned ? { ...row, track: owned.track } : row
 }

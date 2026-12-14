@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Request, RequestOptions } from '../api'
 import { parseImport, type ParsedImport } from '../import/parse'
 import {
@@ -12,16 +12,19 @@ import {
   type Resolution,
   type RowStatus,
 } from '../import/resolve'
-import { importToLikedSongs, type ImportResult } from '../import/run'
-import { errorMessage } from '../library'
+import { runImport, type Destination, type ImportResult } from '../import/run'
+import { errorMessage, type ContentType, type TypeState } from '../library'
+import { fetchPlaylistContents } from '../playlists'
+import { DestinationPicker } from './DestinationPicker'
 import { ImportTable } from './ImportTable'
 import { ProblemList, StepProgress } from './RunStatus'
 
 interface Props {
   request: Request
   onWait: RequestOptions['onWait']
-  /** Called after an import run so the song list can be reloaded. */
-  onImported: () => void
+  playlists: TypeState
+  /** Reloads one section of the library, after an import changed it. */
+  onReload: (type: ContentType) => void
   onBack: () => void
 }
 
@@ -32,9 +35,15 @@ type Phase =
   | { kind: 'running'; done: number; total: number }
   | { kind: 'done'; result: ImportResult }
 
+/** What an existing playlist already holds, so duplicates can be marked. */
+type Contents = { status: 'loading' } | { status: 'loaded'; uris: Set<string>; complete: boolean } | { status: 'error'; error: string }
+
+const LOADING: Contents = { status: 'loading' }
+
+const NOTHING: Set<string> = new Set()
 const fmt = (n: number) => n.toLocaleString()
 
-export function ImportView({ request, onWait, onImported, onBack }: Props) {
+export function ImportView({ request, onWait, playlists, onReload, onBack }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: 'pick' })
   const [fileError, setFileError] = useState<string | null>(null)
   const [file, setFile] = useState<ParsedImport | null>(null)
@@ -45,10 +54,38 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
   /** Row numbers, not URIs: a row's track changes when another version is picked. */
   const [selected, setSelected] = useState<Set<number>>(() => new Set())
   /** Across retries, so the summary covers the whole import. */
-  const [imported, setImported] = useState<Set<string>>(() => new Set())
+  const [imported, setImported] = useState<Set<number>>(() => new Set())
+  const [destination, setDestination] = useState<Destination>({ kind: 'liked' })
+  const [allowDuplicates, setAllowDuplicates] = useState(false)
+  const [loaded, setLoaded] = useState<{ key: string; contents: Contents } | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const abort = useRef<AbortController | null>(null)
 
-  const statuses = rowStatuses(rows, saved)
+  const existingId = destination.kind === 'existing' ? destination.id : ''
+  const contentsKey = `${existingId}#${attempt}`
+  // Keyed, so a result for a previously chosen playlist is never used for this one.
+  const contents = loaded?.key === contentsKey ? loaded.contents : LOADING
+  useEffect(() => {
+    if (!existingId) return
+    const ac = new AbortController()
+    const done = (contents: Contents) => {
+      if (!ac.signal.aborted) setLoaded({ key: contentsKey, contents })
+    }
+    const playlist = { uri: `spotify:playlist:${existingId}`, type: 'playlist' as const, name: '', subtitle: '', addedAt: null }
+    fetchPlaylistContents(request, playlist, { signal: ac.signal, onWait }).then(
+      ({ entries, complete }) => done({ status: 'loaded', uris: new Set(entries.flatMap((e) => e.uri ?? [])), complete }),
+      (e) => done({ status: 'error', error: errorMessage(e) }),
+    )
+    return () => ac.abort()
+  }, [request, onWait, existingId, contentsKey])
+
+  const liked = destination.kind === 'liked'
+  const target = destination.kind === 'liked' ? 'Liked Songs' : `“${destination.name.trim()}”`
+  const present = liked ? saved : destination.kind === 'existing' && contents.status === 'loaded' ? contents.uris : NOTHING
+  const destinationReady =
+    liked || (destination.kind === 'new' ? destination.name.trim() !== '' : existingId !== '' && contents.status === 'loaded')
+  const labels = { ...STATUS_LABEL, ...(liked ? {} : { saved: 'Already in playlist' }) }
+  const statuses = rowStatuses(rows, present, !liked && allowDuplicates)
   const count = (status: RowStatus) => statuses.filter((s) => s.status === status).length
   // What would actually be imported: a ticked row can turn into a repeat or a saved song.
   const chosen = rows.filter((r, i) => isSelectable(statuses[i].status) && selected.has(r.entry.row))
@@ -111,22 +148,23 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
     select(n, res.rows[0].status === 'ready')
   }
 
-  const run = async (uris: Set<string>) => {
-    const tracks = rows.flatMap((r, i) =>
-      r.track && isSelectable(statuses[i].status) && uris.has(r.track.uri) ? [r.track] : [],
-    )
+  const run = async (wanted: Set<number>, previous?: ImportResult) => {
+    const items = rows.flatMap((r) => (r.track && wanted.has(r.entry.row) ? [{ row: r.entry.row, uri: r.track.uri }] : []))
+    const to = destination.kind === 'new' ? { ...destination, name: destination.name.trim() } : destination
     const ac = new AbortController()
     abort.current = ac
-    setPhase({ kind: 'running', done: 0, total: tracks.length })
-    const result = await importToLikedSongs(
+    setPhase({ kind: 'running', done: 0, total: items.length })
+    const result = await runImport(
       request,
-      tracks,
+      to,
+      items,
       (p) => setPhase({ kind: 'running', done: p.done, total: p.total }),
       { signal: ac.signal, onWait },
+      previous?.cursor,
     )
     setImported((prev) => new Set([...prev, ...result.imported]))
     setPhase({ kind: 'done', result })
-    onImported()
+    onReload(liked ? 'track' : 'playlist')
   }
 
   if (phase.kind === 'pick' || !file) {
@@ -172,7 +210,7 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
         <h2>Importing…</h2>
         <StepProgress done={phase.done} total={phase.total}>
           <p>
-            Saving to Liked Songs: {fmt(phase.done)} of {fmt(phase.total)}
+            Adding to {target}: {fmt(phase.done)} of {fmt(phase.total)}
           </p>
         </StepProgress>
         <button onClick={() => abort.current?.abort()}>Stop after current batch</button>
@@ -182,10 +220,10 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
 
   if (phase.kind === 'done') {
     const { result } = phase
-    const names = new Map(rows.flatMap((r) => (r.track ? [[r.track.uri, r.track.title] as const] : [])))
+    const names = new Map(rows.map((r) => [String(r.entry.row), r.track?.title ?? r.entry.given]))
     // Every row that was never part of the import, so the whole file is accounted for.
     const skipped = [
-      { label: 'already in Liked Songs', n: count('saved') },
+      { label: liked ? 'already in Liked Songs' : 'already in the playlist', n: count('saved') },
       { label: 'repeated in the file', n: count('repeat') },
       { label: 'with no version picked', n: count('choose') },
       { label: 'not found on Spotify', n: count('missing') },
@@ -197,18 +235,27 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
       <section>
         <h2>Import finished</h2>
         <p className={imported.size > 0 ? 'ok' : 'warning'}>
-          Added {fmt(imported.size)} song(s) to your Liked Songs.
+          Added {fmt(imported.size)} song(s) to {target}.{' '}
+          {result.cursor && (
+            <a href={`https://open.spotify.com/playlist/${result.cursor.id}`} target="_blank" rel="noreferrer">
+              Open playlist
+            </a>
+          )}
         </p>
         {result.verifyError && <p className="warning">Couldn't verify the import: {result.verifyError}</p>}
         {result.stoppedReason && <p className="warning">Stopped early: {result.stoppedReason}</p>}
-        <ProblemList problems={result.failed} nameOf={(uri) => names.get(uri) ?? uri} label="not imported" />
+        <ProblemList
+          problems={result.failed.map((f) => ({ uri: String(f.row), error: f.error }))}
+          nameOf={(row) => names.get(row) ?? `Row ${row}`}
+          label="not imported"
+        />
         {skipped.length > 0 && (
           <p className="muted">Skipped: {skipped.map((s) => `${fmt(s.n)} ${s.label}`).join(', ')}.</p>
         )}
         <div className="controls">
           <button onClick={onBack}>Back to library</button>
           {result.failed.length > 0 && (
-            <button onClick={() => void run(new Set(result.failed.map((f) => f.uri)))}>
+            <button onClick={() => void run(new Set(result.failed.map((f) => f.row)), result)}>
               Retry {fmt(result.failed.length)} song(s)
             </button>
           )}
@@ -225,11 +272,11 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
       <p className="muted">
         {(Object.keys(STATUS_LABEL) as RowStatus[])
           .filter((s) => count(s) > 0)
-          .map((s) => `${STATUS_LABEL[s]}: ${fmt(count(s))}`)
+          .map((s) => `${labels[s]}: ${fmt(count(s))}`)
           .join(' · ')}
       </p>
-      {stoppedReason && <p className="warning">Stopped early: {stoppedReason} Songs you already have aren't marked yet.</p>}
-      {savedCheckError && (
+      {stoppedReason && <p className="warning">Stopped early: {stoppedReason} Songs in your Liked Songs aren't marked yet.</p>}
+      {liked && savedCheckError && (
         <p className="warning">
           Couldn't check which songs you already have ({savedCheckError}). Some may already be saved.
         </p>
@@ -238,6 +285,25 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
         <p className="warning">
           {fmt(undecided)} song(s) need a decision. They're only imported if you pick a version or tick them.
         </p>
+      )}
+      <DestinationPicker
+        value={destination}
+        onChange={setDestination}
+        defaultName={file.name ?? 'Imported songs'}
+        playlists={playlists}
+        onReloadPlaylists={() => onReload('playlist')}
+        allowDuplicates={allowDuplicates}
+        onAllowDuplicates={setAllowDuplicates}
+      />
+      {existingId && contents.status === 'loading' && <p className="muted">Checking what's already in {target}…</p>}
+      {existingId && contents.status === 'error' && (
+        <p className="warning">
+          Couldn't read {target}: {contents.error}{' '}
+          <button onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        </p>
+      )}
+      {existingId && contents.status === 'loaded' && !contents.complete && (
+        <p className="warning">{target} couldn't be read completely, so some songs in it may not be marked.</p>
       )}
       <div className="controls">
         <button
@@ -254,16 +320,24 @@ export function ImportView({ request, onWait, onImported, onBack }: Props) {
       <ImportTable
         rows={rows}
         statuses={statuses}
+        labels={labels}
         selected={selected}
         onToggle={(n) => select(n, !selected.has(n))}
         onPick={pickVersion}
         onSearch={searchAgain}
       />
-      <p className="muted">The first song in your file should end up at the top of Liked Songs.</p>
+      <p className="muted">
+        {liked
+          ? 'The first song in your file should end up at the top of Liked Songs.'
+          : `Songs are added in the order of your file${destination.kind === 'existing' ? ', after what is already in the playlist' : ''}.`}
+      </p>
       <div className="controls">
         <button onClick={onBack}>Cancel</button>
-        <button onClick={() => void run(new Set(chosen.map((r) => r.track!.uri)))} disabled={chosen.length === 0}>
-          Add {fmt(chosen.length)} song(s) to Liked Songs
+        <button
+          onClick={() => void run(new Set(chosen.map((r) => r.entry.row)))}
+          disabled={chosen.length === 0 || !destinationReady}
+        >
+          Add {fmt(chosen.length)} song(s) to {destination.kind === 'existing' && !existingId ? 'a playlist' : target}
         </button>
       </div>
     </section>

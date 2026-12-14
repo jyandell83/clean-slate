@@ -247,7 +247,8 @@ export default function App() {
         <ImportView
           request={request}
           onWait={onWait}
-          onImported={() => void loadType('track', me.id)}
+          playlists={library.playlist}
+          onReload={(type) => void loadType(type, me.id)}
           onBack={() => setScreen('library')}
         />
       )}

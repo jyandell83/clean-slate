@@ -90,3 +90,5 @@ table.import tbody tr { cursor: default; }
 table.import td { vertical-align: top; }
 table.import select { max-width: min(420px, 100%); margin: 4px 0; }
 button.link { display: block; border: none; padding: 0; color: var(--muted); text-decoration: underline; background: none; font-size: 12px; }
+fieldset.destination { border: 1px solid var(--line); border-radius: 6px; margin: 12px 0; padding: 4px 12px 10px; }
+fieldset.destination select { max-width: 100%; }
