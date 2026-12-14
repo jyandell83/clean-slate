@@ -66,13 +66,24 @@ function parseRow(value: unknown, row: number): ImportEntry {
   }
 }
 
-export function parseImport(text: string): ParsedImport {
-  let raw: unknown
-  try {
-    raw = JSON.parse(text.replace(/^\uFEFF/, ''))
-  } catch {
-    throw new ImportFormatError('The file is not valid JSON.')
+/** Reads JSON, allowing for what AI chats put around it: an introduction, ``` fences, a closing remark. */
+function readJson(text: string): unknown {
+  const attempts = [text.replace(/^\uFEFF/, '')]
+  const start = text.search(/[[{]/)
+  if (start >= 0) attempts.push(text.slice(start, text.lastIndexOf(text[start] === '{' ? '}' : ']') + 1))
+  for (const fenced of text.matchAll(/```\w*\s*([\s\S]*?)```/g)) attempts.push(fenced[1])
+  for (const attempt of attempts) {
+    try {
+      return JSON.parse(attempt)
+    } catch {
+      // try the next reading
+    }
   }
+  throw new ImportFormatError('This is not valid JSON. If an AI wrote it, the list may have been cut off before the end.')
+}
+
+export function parseImport(text: string): ParsedImport {
+  const raw = readJson(text)
   if (isObj(raw)) {
     if (raw.format === 'clean-slate-backup') {
       throw new ImportFormatError('This is a Clean Slate backup. Use “Restore from backup” instead.')
@@ -86,7 +97,7 @@ export function parseImport(text: string): ParsedImport {
   }
   // A bare list is accepted too.
   const rows = Array.isArray(raw) ? raw : isObj(raw) ? raw.tracks : undefined
-  if (!Array.isArray(rows)) throw new ImportFormatError('The file needs a "tracks" list.')
+  if (!Array.isArray(rows)) throw new ImportFormatError('There is no "tracks" list in this JSON.')
   if (rows.length === 0) throw new ImportFormatError('The "tracks" list is empty.')
   return {
     name: isObj(raw) ? str(raw.name)?.trim() || null : null,

@@ -6,6 +6,7 @@ import { AuthError } from '../auth'
 import { agrees, normalize } from '../import/match'
 import { ImportFormatError, parseImport, parseTrackRef } from '../import/parse'
 import { pick, resolveRows, rowStatuses, toRows, type ImportRow, type Resolution } from '../import/resolve'
+import { EXAMPLE_IMPORT, EXAMPLE_PROMPT } from '../import/example'
 import { runImport, type ImportItem } from '../import/run'
 import type { Request } from '../api'
 import { FakeSpotify } from './fakeSpotify'
@@ -57,6 +58,29 @@ describe('parseTrackRef', () => {
 })
 
 describe('parseImport', () => {
+  it('finds the list in an AI reply', () => {
+    const list = JSON.stringify({ name: 'Mix', tracks: [{ title: 'Song [Live]', artist: 'B' }] }, null, 2)
+    for (const reply of [
+      '```json\n' + list + '\n```',
+      'Here is your list:\n\n```\n' + list + '\n```\n\nEnjoy {really}!',
+      `Sure! ${list} Let me know if you want more.`,
+      `A [short] list:\n\`\`\`json\n${list}\n\`\`\``,
+    ]) {
+      expect(parseImport(reply)).toMatchObject({ name: 'Mix', entries: [{ title: 'Song [Live]', artist: 'B' }] })
+    }
+    expect(parseImport('Here: [{"title":"A"},{"title":"B"}]').entries).toHaveLength(2)
+    expect(() => parseImport('```json\n' + list.slice(0, -6) + '\n```')).toThrow(/cut off/)
+    expect(() => parseImport('Sorry, I cannot do that.')).toThrow(/not valid JSON/)
+  })
+
+  it('accepts the example file, and a reply shaped like the example prompt asks', () => {
+    const example = parseImport(JSON.stringify(EXAMPLE_IMPORT))
+    expect(example.entries.map((e) => e.problem)).toEqual([null, null, null])
+    const prompted = parseImport(EXAMPLE_PROMPT)
+    expect(prompted.entries.length).toBeGreaterThan(0)
+    expect(prompted.entries.every((e) => e.title && e.artist && !e.uri && !e.problem)).toBe(true)
+  })
+
   it('rejects unusable files with a specific message', () => {
     expect(() => parseImport('{"tracks": [')).toThrow(ImportFormatError)
     expect(() => parseImport('{"format":"clean-slate-backup","version":2}')).toThrow(/Restore from backup/)

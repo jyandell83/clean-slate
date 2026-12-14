@@ -16,6 +16,7 @@ import { runImport, type Destination, type ImportResult } from '../import/run'
 import { errorMessage, type ContentType, type TypeState } from '../library'
 import { fetchPlaylistContents } from '../playlists'
 import { DestinationPicker } from './DestinationPicker'
+import { ImportSource } from './ImportSource'
 import { ImportTable } from './ImportTable'
 import { ProblemList, StepProgress } from './RunStatus'
 
@@ -45,7 +46,7 @@ const fmt = (n: number) => n.toLocaleString()
 
 export function ImportView({ request, onWait, playlists, onReload, onBack }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: 'pick' })
-  const [fileError, setFileError] = useState<string | null>(null)
+  const [inputError, setInputError] = useState<string | null>(null)
   const [file, setFile] = useState<ParsedImport | null>(null)
   const [{ rows, saved, stoppedReason, savedCheckError }, setResolution] = useState<Resolution>({
     rows: [],
@@ -113,14 +114,14 @@ export function ImportView({ request, onWait, playlists, onReload, onBack }: Pro
     setPhase({ kind: 'review' })
   }
 
-  const loadFile = async (f: File) => {
-    setFileError(null)
+  const load = async (text: string | Promise<string>) => {
+    setInputError(null)
     try {
-      const parsed = parseImport(await f.text())
+      const parsed = parseImport(await text)
       setFile(parsed)
       await check(toRows(parsed.entries))
     } catch (e) {
-      setFileError(errorMessage(e))
+      setInputError(errorMessage(e))
     }
   }
 
@@ -168,26 +169,7 @@ export function ImportView({ request, onWait, playlists, onReload, onBack }: Pro
   }
 
   if (phase.kind === 'pick' || !file) {
-    return (
-      <section>
-        <h2>Import songs</h2>
-        <p>Choose a JSON file with a list of songs: titles and artists, or Spotify track IDs, URIs or links.</p>
-        <input
-          type="file"
-          aria-label="Import file"
-          accept="application/json,.json"
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            if (f) void loadFile(f)
-            e.target.value = '' // so the same file can be picked again after fixing it
-          }}
-        />
-        {fileError && <p className="error">{fileError}</p>}
-        <div className="controls">
-          <button onClick={onBack}>Back</button>
-        </div>
-      </section>
-    )
+    return <ImportSource error={inputError} onText={(text) => void load(text)} onBack={onBack} />
   }
 
   if (phase.kind === 'checking') {
@@ -222,15 +204,18 @@ export function ImportView({ request, onWait, playlists, onReload, onBack }: Pro
     const { result } = phase
     const names = new Map(rows.map((r) => [String(r.entry.row), r.track?.title ?? r.entry.given]))
     // Every row that was never part of the import, so the whole file is accounted for.
-    const skipped = [
-      { label: liked ? 'already in Liked Songs' : 'already in the playlist', n: count('saved') },
-      { label: 'repeated in the file', n: count('repeat') },
-      { label: 'with no version picked', n: count('choose') },
-      { label: 'not found on Spotify', n: count('missing') },
-      { label: 'invalid', n: count('invalid') },
-      { label: "couldn't be checked", n: count('error') },
-      { label: 'not selected', n: count('ready') + count('check') - chosen.length },
-    ].filter((s) => s.n > 0)
+    const reasons: [string, RowStatus[]][] = [
+      ['with no version picked', ['choose']],
+      ['not found on Spotify', ['missing']],
+      ['invalid', ['invalid']],
+      ["couldn't be checked", ['error']],
+      ['not selected', ['ready', 'check']],
+      [liked ? 'already in Liked Songs' : 'already in the playlist', ['saved']],
+      ['repeated in the list', ['repeat']],
+    ]
+    const skipped = reasons
+      .map(([label, of]) => ({ label, rows: rows.filter((r, i) => of.includes(statuses[i].status) && !chosen.includes(r)) }))
+      .filter((s) => s.rows.length > 0)
     return (
       <section>
         <h2>Import finished</h2>
@@ -250,7 +235,18 @@ export function ImportView({ request, onWait, playlists, onReload, onBack }: Pro
           label="not imported"
         />
         {skipped.length > 0 && (
-          <p className="muted">Skipped: {skipped.map((s) => `${fmt(s.n)} ${s.label}`).join(', ')}.</p>
+          <details>
+            <summary className="muted">Skipped: {skipped.map((s) => `${fmt(s.rows.length)} ${s.label}`).join(', ')}.</summary>
+            <ul className="scroll">
+              {skipped.flatMap((s) =>
+                s.rows.map((r) => (
+                  <li key={r.entry.row}>
+                    {r.entry.given}: <span className="muted">{s.label}</span>
+                  </li>
+                )),
+              )}
+            </ul>
+          </details>
         )}
         <div className="controls">
           <button onClick={onBack}>Back to library</button>
