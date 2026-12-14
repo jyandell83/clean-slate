@@ -20,7 +20,8 @@ export async function createPlaylist(request: Request, details: NewPlaylist, opt
     method: 'POST',
     body: {
       name: details.name,
-      description: details.description,
+      // Always sent: without one, the Spotify app shows "null" under the playlist's name.
+      description: details.description ?? '',
       // Spotify requires collaborative playlists to be private.
       public: collaborative ? false : details.public,
       collaborative,

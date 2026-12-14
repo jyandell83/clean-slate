@@ -215,7 +215,7 @@ export class FakeSpotify {
       const p = this.addPlaylist({
         id: `new${this.nextId++}`,
         name: b.name,
-        description: b.description ?? null,
+        description: b.description ?? 'null', // what the real one appears to do
         public: b.public ?? true,
         collaborative: b.collaborative ?? false,
       })

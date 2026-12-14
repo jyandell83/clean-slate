@@ -40,7 +40,7 @@ A client-only React 19 + TypeScript + Vite app for bulk-removing items from a Sp
 - Listing limits are 50 per page. `/me/following` uses a cursor; the loaders just follow `next`.
 - Personal tier (formerly Development Mode): the app owner needs Premium; owner plus 5 allow-listed users. Spotify rejects `localhost` redirect URIs (`main.tsx` redirects `localhost` to `127.0.0.1`).
 - Scopes are listed in `src/config.ts`. Creating private playlists needs `playlist-modify-private`. Tokens record the granted scopes, and `missingScopes()` forces a re-login when `SCOPES` gains a new one.
-- `POST /me/playlists` takes a JSON body `{name, description, public, collaborative}` (collaborative requires `public: false`) and returns the playlist with `id`. `POST /playlists/{id}/items` takes `{uris}` (max 100, track/episode only). Playlist descriptions come back HTML-escaped, so decode them (`decodeEntities`) before sending them back.
+- `POST /me/playlists` takes a JSON body `{name, description, public, collaborative}` (collaborative requires `public: false`) and returns the playlist with `id`. `POST /playlists/{id}/items` takes `{uris}` (max 100, track/episode only). Always send a `description`, even an empty one: without it the Spotify app showed "null". Playlist descriptions come back HTML-escaped, so decode them (`decodeEntities`) before sending them back.
 
 ## Invariants to keep
 

@@ -32,7 +32,7 @@ describe('importing into a new playlist', () => {
     const res = await run(NEW, list)
     expect([res.failed, res.stoppedReason, res.verifyError]).toEqual([[], undefined, undefined])
     expect(res.imported).toHaveLength(231)
-    expect(sp.playlists.get('new1')).toMatchObject({ name: 'Mix', public: false, items: [...uris(230), uri(1)] })
+    expect(sp.playlists.get('new1')).toMatchObject({ name: 'Mix', description: '', public: false, items: [...uris(230), uri(1)] })
     expect(adds().map((c) => (c.body as { uris: string[] }).uris.length)).toEqual([100, 100, 31])
   })
 
