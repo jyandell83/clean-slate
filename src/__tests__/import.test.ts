@@ -78,7 +78,7 @@ describe('parseImport', () => {
     expect(example.entries.map((e) => e.problem)).toEqual([null, null, null])
     const prompted = parseImport(EXAMPLE_PROMPT)
     expect(prompted.entries.length).toBeGreaterThan(0)
-    expect(prompted.entries.every((e) => e.title && e.artist && !e.uri && !e.problem)).toBe(true)
+    expect(prompted.entries.every((e) => e.title && e.artist && e.album && !e.uri && !e.problem)).toBe(true)
   })
 
   it('rejects unusable files with a specific message', () => {
@@ -233,6 +233,16 @@ describe('resolving by title', () => {
     expect(res.rows[8].note).toBe('Only found by other artists.')
     // Nothing undecided carries a track that could be imported.
     expect(res.rows.filter((r) => r.status === 'choose' || r.status === 'missing').every((r) => r.track === null)).toBe(true)
+  })
+
+  it('needs no decision between versions when the list names the album', async () => {
+    const on = (name: string, album_type = 'album') => ({ name, album_type })
+    add(1, 'Song', 'Band', { album: on('Song', 'single'), duration_ms: 180_000 })
+    add(2, 'Song', 'Band', { album: on('Debut (Remastered)'), duration_ms: 300_000 })
+    add(3, 'Song', 'Band', { album: on('Greatest Hits', 'compilation'), duration_ms: 240_000 })
+    expect(statuses(await resolve(file([{ title: 'Song', artist: 'Band' }])))).toEqual(['choose'])
+    const res = await resolve(file([{ title: 'Song', artist: 'Band', album: 'Debut' }]))
+    expect([statuses(res), res.rows[0].track?.uri]).toEqual([['ready'], uri(2)])
   })
 
   it('uses one search for a clear match and the same search for repeated rows', async () => {
