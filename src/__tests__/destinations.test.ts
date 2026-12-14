@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { pick, rowStatuses, type ImportRow } from '../import/resolve'
+import { buildBackup } from '../backup'
+import { parseImport } from '../import/parse'
+import { pick, resolveRows, rowStatuses, toRows, type ImportRow } from '../import/resolve'
 import { runImport, type Destination, type ImportItem, type ImportResult } from '../import/run'
 import type { SpotifyTrack } from '../import/track'
+import { CONTENT_TYPES, loadLibrary, modifyLibrary, type ContentType, type LibraryItem } from '../library'
+import { parseBackup, planRestore, runRestore } from '../restore'
+import type { Me } from '../spotify'
 import { FakeSpotify } from './fakeSpotify'
 
 const uri = (n: number) => `spotify:track:t${n}`
@@ -127,6 +132,47 @@ describe('importing into an existing playlist', () => {
     const res = await run({ kind: 'existing', id: 'theirs', name: 'Theirs' }, items(2))
     expect(res.stoppedReason).toMatch(/cannot add/)
     expect(res.failed).toHaveLength(2)
+  })
+})
+
+describe('the whole journey', () => {
+  const song = (n: number, name: string) => sp.catalog.set(uri(n), { name, artists: [{ name: 'Band' }], album: { name: 'LP' } })
+
+  it('refreshes a token that expires during lookup, and again while adding', async () => {
+    song(1, 'One')
+    song(2, 'Two')
+    let token = sp.token
+    const request = sp.client({ getAccessToken: async () => token, refreshAccessToken: async () => (token = sp.token) })
+    const text = JSON.stringify({ tracks: [{ title: 'One', artist: 'Band' }, { title: 'Two', artist: 'Band' }] })
+    sp.token = 'token-2'
+    const { rows, stoppedReason } = await resolveRows(request, toRows(parseImport(text).entries), () => {})
+    expect([stoppedReason, rows.map((r) => r.status)]).toEqual([undefined, ['ready', 'ready']])
+    sp.token = 'token-3'
+    const res = await runImport(request, NEW, rows.map((r) => ({ row: r.entry.row, uri: r.track!.uri })), () => {})
+    expect(res.failed).toEqual([])
+    expect(contents('new1')).toEqual(uris(2))
+  })
+
+  it('backs up, removes and restores what was imported', async () => {
+    const list = [...items(120), { row: 121, uri: uri(3) }]
+    await run(NEW, list)
+    await run({ kind: 'liked' }, items(50))
+    const load = async () => {
+      const entries = await Promise.all(CONTENT_TYPES.map(async ({ type }) => [type, await loadLibrary(sp.client(), type, 'me', () => {}, {})] as const))
+      return Object.fromEntries(entries) as Record<ContentType, LibraryItem[]>
+    }
+    const library = await load()
+    const all = [...library.track, ...library.playlist.filter((p) => p.name === 'Mix')]
+    const selected = new Set(all.map((i) => i.uri))
+    const backup = parseBackup(JSON.stringify(await buildBackup(sp.client(), { id: 'me' } as Me, library, selected, () => {})))
+    await modifyLibrary(sp.client(), 'DELETE', all, () => {})
+    expect(sp.saved.map((s) => s.uri)).toEqual(['spotify:playlist:mine'])
+
+    const chosen = [...backup.library.track, ...backup.library.playlist.filter((p) => p.name === 'Mix')]
+    const res = await runRestore(sp.client(), planRestore(chosen, backup), () => {})
+    expect(res.playlists.every((p) => p.done)).toBe(true)
+    expect(contents('new2')).toEqual(list.map((i) => i.uri))
+    expect(sp.urisOf('track')).toEqual(uris(50))
   })
 })
 
